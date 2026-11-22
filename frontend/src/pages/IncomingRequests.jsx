@@ -7,6 +7,7 @@ import {
   where,
   getDoc,
   doc,
+  setDoc,
   updateDoc,
   serverTimestamp,
   writeBatch,
@@ -30,8 +31,6 @@ function IncomingRequests() {
     const currentUser = auth.currentUser;
 
     if (!currentUser) {
-      setError("Please log in to view your requests.");
-      setLoading(false);
       return;
     }
 
@@ -52,7 +51,6 @@ function IncomingRequests() {
         // CHECK WHETHER EACH ORIGINAL GIFT STILL EXISTS
         const requestsWithGiftStatus = await Promise.all(
           uniqueRequests.map(async (request) => {
-            // Use the permanent deletion flag first
             if (request.listingDeleted === true) {
               return {
                 ...request,
@@ -157,6 +155,8 @@ function IncomingRequests() {
 
   // ACCEPT OR REJECT REQUEST (SELLER ONLY)
   const handleRequestAction = async (requestId, newStatus) => {
+    let requestAccepted = false;
+
     try {
       setUpdatingId(requestId);
       setError("");
@@ -191,7 +191,9 @@ function IncomingRequests() {
       }
 
       if (request.status !== "Pending") {
-        throw new Error("This request has already been processed.");
+        throw new Error(
+          "This request has already been processed."
+        );
       }
 
       const requestRef = doc(db, "requests", requestId);
@@ -204,6 +206,7 @@ function IncomingRequests() {
         const systemMessage =
           "Your exchange request has been accepted! You can now continue chatting here.";
 
+        // 1. CREATE CHAT
         batch.set(chatRef, {
           requestId: requestId,
           giftId: request.giftId,
@@ -219,25 +222,46 @@ function IncomingRequests() {
           lastMessageAt: serverTimestamp(),
         });
 
-        const messageRef = doc(
-          collection(chatRef, "messages"),
-          "system-accepted"
-        );
-
-        batch.set(messageRef, {
-          type: "system",
-          text: systemMessage,
-          senderUid: currentUser.uid,
-          createdAt: serverTimestamp(),
-        });
-
+        // 2. UPDATE REQUEST STATUS
         batch.update(requestRef, {
           status: "Accepted",
           updatedAt: serverTimestamp(),
         });
 
+        // 3. COMMIT CHAT AND REQUEST TOGETHER
         await batch.commit();
-      } else {
+
+        requestAccepted = true;
+
+        // 4. CREATE SYSTEM MESSAGE AFTER CHAT EXISTS
+        const messageRef = doc(
+          collection(chatRef, "messages"),
+          "system-accepted"
+        );
+
+        try {
+          const existingMessage = await getDoc(messageRef);
+
+          if (!existingMessage.exists()) {
+            await setDoc(messageRef, {
+              type: "system",
+              text: systemMessage,
+              senderUid: currentUser.uid,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch (messageErr) {
+          console.error(
+            "System message creation error:",
+            messageErr.code,
+            messageErr.message
+          );
+
+          setError(
+            "Request accepted and chat created, but the welcome message could not be created."
+          );
+        }
+      } else if (newStatus === "Rejected") {
         await updateDoc(requestRef, {
           status: "Rejected",
           updatedAt: serverTimestamp(),
@@ -245,11 +269,19 @@ function IncomingRequests() {
       }
     } catch (err) {
       console.error("Error updating request:", err);
+      console.error("Firebase error code:", err.code);
+      console.error("Firebase error message:", err.message);
 
-      setError(
-        err.message ||
-        "Unable to update the request. Please try again."
-      );
+      if (requestAccepted) {
+        setError(
+          "Request was accepted and chat was created, but an additional operation failed. Check the console for details."
+        );
+      } else {
+        setError(
+          err.message ||
+          "Unable to update the request. Please try again."
+        );
+      }
     } finally {
       setUpdatingId(null);
     }
@@ -260,6 +292,18 @@ function IncomingRequests() {
     navigate(`/chat/${request.id}`);
   };
 
+  // LOGIN CHECK
+  if (!auth.currentUser) {
+    return (
+      <div className="incoming-requests-page">
+        <p className="requests-error">
+          Please log in to view your requests.
+        </p>
+      </div>
+    );
+  }
+
+  // LOADING
   if (loading) {
     return (
       <div className="incoming-requests-page">
@@ -350,198 +394,195 @@ function IncomingRequests() {
                 </p>
 
                 <div className="request-status">
-                  Status: <strong>{request.status}</strong>
+                  Status: <strong>
+                    {request.status === "Confirmed"
+                      ? "Accepted"
+                      : request.status}
+                  </strong>
                 </div>
 
                 {/* DELETED GIFT NOTICE */}
                 {isListingDeleted && (
-                  <div className="deleted-listing-notice">
-                    <h4>Listing deleted by owner</h4>
+                  <>
+                    <div className="deleted-listing-notice">
+                      <h4>Listing deleted by owner</h4>
 
-                    <p>
-                      This gift is no longer available on ReGifty.
-                      The previous exchange request is retained
-                      for your records.
-                    </p>
+                      <p>
+                        This gift is no longer available on ReGifty.
+                        The previous exchange request is retained
+                        for your records.
+                      </p>
 
-                    <p>
-                      This exchange cannot continue because
-                      the original listing has been deleted.
-                    </p>
-                  </div>
+                      <p>
+                        This exchange cannot continue because
+                        the original listing has been deleted.
+                      </p>
+                    </div>
+
+                    {/* CHAT CLOSED */}
+                    <div className="exchange-confirmation">
+                      <h4>Chat Closed</h4>
+
+                      <p>
+                        Messaging and exchange confirmation
+                        are disabled because the original gift
+                        listing has been deleted.
+                      </p>
+                    </div>
+                  </>
                 )}
 
-                {/* PENDING REQUEST */}
-                {!isListingDeleted &&
-                  request.status === "Pending" && (
-                    isSeller ? (
-                      <div className="request-actions">
+                {/* ALL ACTIVE REQUEST ACTIONS */}
+                {!isListingDeleted && (
+                  <>
+                    {/* PENDING REQUEST */}
+                    {request.status === "Pending" && (
+                      isSeller ? (
+                        <div className="request-actions">
 
-                        <button
-                          className="accept-request-button"
-                          disabled={updatingId === request.id}
-                          onClick={() =>
-                            handleRequestAction(
-                              request.id,
-                              "Accepted"
-                            )
-                          }
-                        >
-                          {updatingId === request.id
-                            ? "Updating..."
-                            : "Accept"}
-                        </button>
+                          <button
+                            className="accept-request-button"
+                            disabled={updatingId === request.id}
+                            onClick={() =>
+                              handleRequestAction(
+                                request.id,
+                                "Accepted"
+                              )
+                            }
+                          >
+                            {updatingId === request.id
+                              ? "Updating..."
+                              : "Accept"}
+                          </button>
 
-                        <button
-                          className="reject-request-button"
-                          disabled={updatingId === request.id}
-                          onClick={() =>
-                            handleRequestAction(
-                              request.id,
-                              "Rejected"
-                            )
-                          }
-                        >
-                          Reject
-                        </button>
+                          <button
+                            className="reject-request-button"
+                            disabled={updatingId === request.id}
+                            onClick={() =>
+                              handleRequestAction(
+                                request.id,
+                                "Rejected"
+                              )
+                            }
+                          >
+                            Reject
+                          </button>
 
-                      </div>
-                    ) : (
-                      <p>
-                        Waiting for the seller to respond
-                        to your request.
-                      </p>
-                    )
-                  )}
-
-                {/* REJECTED REQUEST */}
-                {!isListingDeleted &&
-                  request.status === "Rejected" && (
-                    <p>
-                      This exchange request was rejected.
-                    </p>
-                  )}
-
-                {/* ACCEPTED REQUEST */}
-                {!isListingDeleted &&
-                  request.status === "Accepted" && (
-                    <div className="exchange-confirmation">
-
-                      <h4>Exchange Confirmation</h4>
-
-                      <div className="confirmation-status">
-                        <span>Buyer approval</span>
-
-                        <strong>
-                          {buyerConfirmed
-                            ? "Confirmed ✓"
-                            : "Pending"}
-                        </strong>
-                      </div>
-
-                      <div className="confirmation-status">
-                        <span>Seller approval</span>
-
-                        <strong>
-                          {sellerConfirmed
-                            ? "Confirmed ✓"
-                            : "Pending"}
-                        </strong>
-                      </div>
-
-                      {needsMyConfirmation && (
-                        <div className="confirmation-notification">
-                          <h4>Your action is required!</h4>
-
-                          <p>
-                            {isBuyer
-                              ? "The seller has confirmed the exchange. Now it's your turn to confirm."
-                              : "The buyer has confirmed the exchange. Now it's your turn to confirm."}
-                          </p>
-
-                          <p>
-                            Open Chat to continue talking
-                            and confirm your exchange.
-                          </p>
                         </div>
-                      )}
-
-                      {myConfirmation && !otherConfirmation && (
+                      ) : (
                         <p>
-                          You have confirmed. Waiting for
-                          the other person to confirm.
+                          Waiting for the seller to respond
+                          to your request.
                         </p>
-                      )}
+                      )
+                    )}
 
-                      {!myConfirmation && !otherConfirmation && (
+                    {/* REJECTED REQUEST */}
+                    {request.status === "Rejected" && (
+                      <p>
+                        This exchange request was rejected.
+                      </p>
+                    )}
+
+                    {/* ACCEPTED REQUEST */}
+                    {request.status === "Accepted" && (
+                      <div className="exchange-confirmation">
+
+                        <h4>Exchange Confirmation</h4>
+
+                        <div className="confirmation-status">
+                          <span>Buyer approval</span>
+
+                          <strong>
+                            {buyerConfirmed
+                              ? "Confirmed ✓"
+                              : "Pending"}
+                          </strong>
+                        </div>
+
+                        <div className="confirmation-status">
+                          <span>Seller approval</span>
+
+                          <strong>
+                            {sellerConfirmed
+                              ? "Confirmed ✓"
+                              : "Pending"}
+                          </strong>
+                        </div>
+
+                        {needsMyConfirmation && (
+                          <div className="confirmation-notification">
+                            <h4>Your action is required!</h4>
+
+                            <p>
+                              {isBuyer
+                                ? "The seller has confirmed the exchange. Now it's your turn to confirm."
+                                : "The buyer has confirmed the exchange. Now it's your turn to confirm."}
+                            </p>
+
+                            <p>
+                              Open Chat to continue talking
+                              and confirm your exchange.
+                            </p>
+                          </div>
+                        )}
+
+                        {myConfirmation && !otherConfirmation && (
+                          <p>
+                            You have confirmed. Waiting for
+                            the other person to confirm.
+                          </p>
+                        )}
+
+                        {!myConfirmation && !otherConfirmation && (
+                          <p>
+                            Discuss the exchange in Chat.
+                            Confirm when both of you agree.
+                          </p>
+                        )}
+
+                        <button
+                          className="open-chat-button"
+                          onClick={() => handleOpenChat(request)}
+                        >
+                          Open Chat
+                        </button>
+
+                      </div>
+                    )}
+
+                    {/* BOTH USERS CONFIRMED */}
+                    {request.status === "Confirmed" && (
+                      <div className="exchange-confirmation">
+
+                        <h4>Exchange Confirmed!</h4>
+
+                        <div className="confirmation-status">
+                          <span>Buyer approval</span>
+                          <strong>Confirmed</strong>  
+                        </div>
+
+                        <div className="confirmation-status">
+                          <span>Seller approval</span>
+                          <strong>Confirmed</strong>
+                        </div>
+
                         <p>
-                          Discuss the exchange in Chat.
-                          Confirm when both of you agree.
+                          Both users have approved this exchange.
+                          You can continue coordinating in Chat.
                         </p>
-                      )}
 
-                      <button
-                        className="open-chat-button"
-                        onClick={() => handleOpenChat(request)}
-                      >
-                        Open Chat
-                      </button>
+                        <button
+                          className="open-chat-button"
+                          onClick={() => handleOpenChat(request)}
+                        >
+                          Open Chat
+                        </button>
 
-                    </div>
-                  )}
-
-                {/* BOTH USERS CONFIRMED */}
-                {!isListingDeleted &&
-                  request.status === "Confirmed" && (
-                    <div className="exchange-confirmation">
-
-                      <h4>Exchange Confirmed!</h4>
-
-                      <div className="confirmation-status">
-                        <span>Buyer approval</span>
-                        <strong>Confirmed ✓</strong>
                       </div>
-
-                      <div className="confirmation-status">
-                        <span>Seller approval</span>
-                        <strong>Confirmed ✓</strong>
-                      </div>
-
-                      <p>
-                        Both users have approved this exchange.
-                        You can continue coordinating in Chat.
-                      </p>
-
-                      <button
-                        className="open-chat-button"
-                        onClick={() => handleOpenChat(request)}
-                      >
-                        Open Chat
-                      </button>
-
-                    </div>
-                  )}
-
-                {/* CLOSED CHAT HISTORY */}
-                {isListingDeleted &&
-                  (request.status === "Accepted" ||
-                    request.status === "Confirmed") && (
-                    <div className="exchange-confirmation">
-                      <h4>Conversation closed</h4>
-
-                      <p>
-                        Exchange confirmation and messaging
-                        are disabled for this deleted listing.
-                      </p>
-
-                      <button
-                        className="open-chat-button"
-                        onClick={() => handleOpenChat(request)}
-                      >
-                        View Chat History
-                      </button>
-                    </div>
-                  )}
+                    )}
+                  </>
+                )}
 
               </div>
             );

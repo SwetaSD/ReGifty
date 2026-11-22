@@ -32,15 +32,24 @@ function ChatWindow() {
   const [confirmationError, setConfirmationError] = useState("");
 
   const [confirming, setConfirming] = useState(false);
-  const [giftDeleted, setGiftDeleted] = useState(false);
+
+  // null means gift existence has not yet been checked
+  const [giftDeleted, setGiftDeleted] = useState(null);
+
+  // Prevent displaying chat until closure checks finish
+  const [giftCheckComplete, setGiftCheckComplete] = useState(false);
+  const [requestCheckComplete, setRequestCheckComplete] = useState(false);
 
   const messagesEndRef = useRef(null);
 
-  // CHECK WHETHER THE CHAT HAS BEEN CLOSED
+  // CHECK WHETHER CHAT IS CLOSED
   const isChatClosed =
     chat?.isClosed === true ||
     requestData?.listingDeleted === true ||
-    giftDeleted;
+    giftDeleted === true;
+
+  const closureChecksComplete =
+    giftCheckComplete && requestCheckComplete;
 
   // 1. LOAD AND VERIFY CHAT
   useEffect(() => {
@@ -50,11 +59,15 @@ function ChatWindow() {
     setChat(null);
     setRequestData(null);
     setMessages([]);
+    setMessageText("");
+
     setChatError("");
     setMessageError("");
     setConfirmationError("");
-    setGiftDeleted(false);
-    setMessageText("");
+
+    setGiftDeleted(null);
+    setGiftCheckComplete(false);
+    setRequestCheckComplete(false);
 
     if (!currentUser) {
       setChatError("Please log in to access this chat.");
@@ -115,9 +128,95 @@ function ChatWindow() {
     return () => unsubscribeChat();
   }, [chatId]);
 
-  // 2. LOAD MESSAGES ONLY AFTER CHAT ACCESS IS VERIFIED
+  // 2. CHECK WHETHER THE ORIGINAL GIFT STILL EXISTS
   useEffect(() => {
     if (!chat || chat.id !== chatId) return;
+
+    if (!chat.giftId) {
+      setGiftDeleted(false);
+      setGiftCheckComplete(true);
+      return;
+    }
+
+    setGiftCheckComplete(false);
+
+    const giftRef = doc(db, "gifts", chat.giftId);
+
+    const unsubscribeGift = onSnapshot(
+      giftRef,
+      (snapshot) => {
+        setGiftDeleted(!snapshot.exists());
+        setGiftCheckComplete(true);
+      },
+      (err) => {
+        console.error("Error checking gift listing:", err);
+        setGiftCheckComplete(true);
+      }
+    );
+
+    return () => unsubscribeGift();
+  }, [chat?.id, chat?.giftId, chatId]);
+
+  // 3. LIVE EXCHANGE REQUEST STATUS
+  useEffect(() => {
+    if (!chat || chat.id !== chatId) return;
+
+    setRequestCheckComplete(false);
+
+    const requestId = chat.requestId || chatId;
+
+    const requestRef = doc(db, "requests", requestId);
+
+    const unsubscribeRequest = onSnapshot(
+      requestRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          setRequestData({
+            id: snapshot.id,
+            ...snapshot.data(),
+          });
+
+          setConfirmationError("");
+        } else {
+          setRequestData(null);
+          setConfirmationError(
+            "The exchange request record is unavailable."
+          );
+        }
+
+        setRequestCheckComplete(true);
+      },
+      (err) => {
+        console.error(
+          "Error loading exchange status:",
+          err.code,
+          err.message
+        );
+
+        setConfirmationError(
+          "Unable to load exchange confirmation status."
+        );
+
+        setRequestCheckComplete(true);
+      }
+    );
+
+    return () => unsubscribeRequest();
+  }, [chat?.id, chatId]);
+
+  // 4. LOAD MESSAGES ONLY IF CHAT IS OPEN
+  useEffect(() => {
+    if (!chat || chat.id !== chatId) return;
+
+    // Wait until gift and request status are verified
+    if (!closureChecksComplete) return;
+
+    // Do not load or display messages for closed chats
+    if (isChatClosed) {
+      setMessages([]);
+      setMessageText("");
+      return;
+    }
 
     setMessageError("");
 
@@ -154,74 +253,21 @@ function ChatWindow() {
     );
 
     return () => unsubscribeMessages();
-  }, [chat?.id, chatId]);
-
-  // 3. CHECK WHETHER THE ORIGINAL GIFT STILL EXISTS
-  useEffect(() => {
-    if (!chat || !chat.giftId) return;
-
-    const giftRef = doc(db, "gifts", chat.giftId);
-
-    const unsubscribeGift = onSnapshot(
-      giftRef,
-      (snapshot) => {
-        setGiftDeleted(!snapshot.exists());
-      },
-      (err) => {
-        console.error("Error checking gift listing:", err);
-      }
-    );
-
-    return () => unsubscribeGift();
-  }, [chat?.id, chat?.giftId]);
-
-  // 4. LIVE EXCHANGE CONFIRMATION STATUS
-  useEffect(() => {
-    if (!chat) return;
-
-    const requestId = chat.requestId || chatId;
-
-    const requestRef = doc(db, "requests", requestId);
-
-    const unsubscribeRequest = onSnapshot(
-      requestRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          setRequestData({
-            id: snapshot.id,
-            ...snapshot.data(),
-          });
-
-          setConfirmationError("");
-        } else {
-          setRequestData(null);
-          setConfirmationError(
-            "The exchange request record is unavailable."
-          );
-        }
-      },
-      (err) => {
-        console.error(
-          "Error loading exchange status:",
-          err.code,
-          err.message
-        );
-
-        setConfirmationError(
-          "Unable to load exchange confirmation status."
-        );
-      }
-    );
-
-    return () => unsubscribeRequest();
-  }, [chat?.id, chatId]);
+  }, [
+    chat?.id,
+    chatId,
+    closureChecksComplete,
+    isChatClosed,
+  ]);
 
   // 5. AUTO-SCROLL TO LATEST MESSAGE
   useEffect(() => {
+    if (isChatClosed) return;
+
     messagesEndRef.current?.scrollIntoView({
       behavior: "smooth",
     });
-  }, [messages]);
+  }, [messages, isChatClosed]);
 
   // 6. SEND CHAT MESSAGE
   const handleSendMessage = async (event) => {
@@ -232,12 +278,7 @@ function ChatWindow() {
 
     if (!text || !currentUser || !chat) return;
 
-    // Never allow messages after listing/chat closure
-    if (
-      chat.isClosed === true ||
-      requestData?.listingDeleted === true ||
-      giftDeleted
-    ) {
+    if (!closureChecksComplete || isChatClosed) {
       setMessageError(
         "This chat is closed. You can no longer send messages."
       );
@@ -283,14 +324,15 @@ function ChatWindow() {
   const handleConfirmExchange = async () => {
     const currentUser = auth.currentUser;
 
-    if (!currentUser || !requestData || confirming) return;
-
-    // Never allow confirmation after listing/chat closure
     if (
-      chat?.isClosed === true ||
-      requestData.listingDeleted === true ||
-      giftDeleted
+      !currentUser ||
+      !requestData ||
+      confirming
     ) {
+      return;
+    }
+
+    if (!closureChecksComplete || isChatClosed) {
       setConfirmationError(
         "This listing has been deleted. Exchange confirmation is no longer available."
       );
@@ -399,6 +441,7 @@ function ChatWindow() {
     return (
       <div className="chat-window-page">
         <div className="chat-window-container">
+
           <p className="chat-window-error">
             {chatError}
           </p>
@@ -412,12 +455,41 @@ function ChatWindow() {
           >
             Back to Incoming Requests
           </button>
+
         </div>
       </div>
     );
   }
 
   if (!chat) return null;
+
+  // Wait for gift and request verification before
+  // displaying either messages or the chat input.
+  if (!closureChecksComplete) {
+    return (
+      <div className="chat-window-page">
+        <div className="chat-window-container">
+
+          <div className="chat-window-header">
+            <button
+              className="back-to-chats"
+              onClick={() => navigate("/chats")}
+            >
+              ← Back
+            </button>
+
+            <div>
+              <h2>{chat.giftName || "Gift Exchange"}</h2>
+              <p>Checking conversation status...</p>
+            </div>
+          </div>
+
+          <p>Loading conversation...</p>
+
+        </div>
+      </div>
+    );
+  }
 
   const currentUid = auth.currentUser?.uid;
 
@@ -458,6 +530,7 @@ function ChatWindow() {
 
           <div>
             <h2>{chat.giftName || "Gift Exchange"}</h2>
+
             <p>
               {isChatClosed
                 ? "Closed Conversation"
@@ -467,183 +540,203 @@ function ChatWindow() {
 
         </div>
 
-        {/* CLOSED CHAT NOTICE */}
-        {isChatClosed && (
+        {/* CLOSED CHAT SCREEN */}
+        {isChatClosed ? (
+
           <div className="chat-window-error">
+
             <h3>Chat Closed</h3>
 
             <p>
-              This gift listing has been deleted by its owner.
-              This conversation is now closed.
+              This gift listing has been deleted or removed
+              by its owner.
             </p>
 
             <p>
-              You can still view your previous messages, but
-              sending new messages and confirming the exchange
-              are no longer possible.
+              This conversation is permanently closed.
+              Messaging and exchange confirmation are
+              no longer available.
             </p>
+
+            <button
+              className="back-to-chats"
+              onClick={() => navigate("/chats")}
+            >
+              Back to My Chats
+            </button>
+
           </div>
-        )}
 
-        {/* EXCHANGE CONFIRMATION PANEL */}
-        {!isChatClosed &&
-          requestData &&
-          (requestData.status === "Accepted" ||
-            requestData.status === "Confirmed") && (
+        ) : (
 
-          <div className="exchange-confirmation-panel">
+          <>
 
-            <h3>Exchange Confirmation</h3>
+            {/* EXCHANGE CONFIRMATION PANEL */}
+            {requestData &&
+              (requestData.status === "Accepted" ||
+                requestData.status === "Confirmed") && (
 
-            <p>
-              Confirm only when you and the other person
-              have agreed to the exchange.
-            </p>
+              <div className="exchange-confirmation-panel">
 
-            <div className="chat-confirmation-status">
-              <span>Buyer's Approval</span>
-
-              <strong>
-                {buyerConfirmed
-                  ? "Confirmed ✓"
-                  : "Waiting"}
-              </strong>
-            </div>
-
-            <div className="chat-confirmation-status">
-              <span>Seller's Approval</span>
-
-              <strong>
-                {sellerConfirmed
-                  ? "Confirmed ✓"
-                  : "Waiting"}
-              </strong>
-            </div>
-
-            {isExchangeConfirmed ? (
-              <div className="exchange-confirmed-message">
-
-                <h4>Exchange Confirmed!</h4>
+                <h3>Exchange Confirmation</h3>
 
                 <p>
-                  Both buyer and seller have approved.
-                  You can now coordinate delivery.
+                  Confirm only when you and the other person
+                  have agreed to the exchange.
                 </p>
 
-              </div>
-            ) : (
-              <>
-                {(isBuyer || isSeller) && !alreadyConfirmed && (
-                  <button
-                    className="chat-confirm-button"
-                    onClick={handleConfirmExchange}
-                    disabled={confirming}
-                  >
-                    {confirming
-                      ? "Confirming..."
-                      : "Confirm Exchange"}
-                  </button>
+                <div className="chat-confirmation-status">
+                  <span>Buyer's Approval</span>
+
+                  <strong>
+                    {buyerConfirmed
+                      ? "Confirmed ✓"
+                      : "Waiting"}
+                  </strong>
+                </div>
+
+                <div className="chat-confirmation-status">
+                  <span>Seller's Approval</span>
+
+                  <strong>
+                    {sellerConfirmed
+                      ? "Confirmed ✓"
+                      : "Waiting"}
+                  </strong>
+                </div>
+
+                {isExchangeConfirmed ? (
+
+                  <div className="exchange-confirmed-message">
+
+                    <h4>Exchange Confirmed!</h4>
+
+                    <p>
+                      Both buyer and seller have approved.
+                      You can now coordinate delivery.
+                    </p>
+
+                  </div>
+
+                ) : (
+
+                  <>
+                    {(isBuyer || isSeller) &&
+                      !alreadyConfirmed && (
+
+                      <button
+                        className="chat-confirm-button"
+                        onClick={handleConfirmExchange}
+                        disabled={confirming}
+                      >
+                        {confirming
+                          ? "Confirming..."
+                          : "Confirm Exchange"}
+                      </button>
+                    )}
+
+                    {alreadyConfirmed && (
+                      <p className="chat-confirmation-waiting">
+                        You have confirmed. Waiting for the
+                        other person to approve.
+                      </p>
+                    )}
+                  </>
+
                 )}
 
-                {alreadyConfirmed && (
-                  <p className="chat-confirmation-waiting">
-                    You have confirmed. Waiting for the
-                    other person to approve.
+                {confirmationError && (
+                  <p className="chat-window-error">
+                    {confirmationError}
                   </p>
                 )}
-              </>
+
+              </div>
             )}
 
-            {confirmationError && (
+            {/* CHAT MESSAGES */}
+            <div className="chat-messages">
+
+              {messages.length === 0 && !messageError && (
+                <p className="chat-empty-message">
+                  Start your conversation! Send a message below.
+                </p>
+              )}
+
+              {messages.map((message) => {
+                const isOwnMessage =
+                  message.senderUid === currentUid;
+
+                if (message.type === "system") {
+                  return (
+                    <div
+                      className="system-message"
+                      key={message.id}
+                    >
+                      {message.text}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={message.id}
+                    className={`message-row ${
+                      isOwnMessage
+                        ? "own-message"
+                        : "other-message"
+                    }`}
+                  >
+                    <div className="message-bubble">
+
+                      <p>{message.text}</p>
+
+                      <span>
+                        {formatTime(message.createdAt)}
+                      </span>
+
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div ref={messagesEndRef} />
+
+            </div>
+
+            {/* MESSAGE ERROR */}
+            {messageError && (
               <p className="chat-window-error">
-                {confirmationError}
+                {messageError}
               </p>
             )}
 
-          </div>
-        )}
-
-        {/* CHAT MESSAGES */}
-        <div className="chat-messages">
-
-          {messages.length === 0 && !messageError && (
-            <p className="chat-empty-message">
-              {isChatClosed
-                ? "There are no previous messages in this conversation."
-                : "Start your conversation! Send a message below."}
-            </p>
-          )}
-
-          {messages.map((message) => {
-            const isOwnMessage =
-              message.senderUid === currentUid;
-
-            if (message.type === "system") {
-              return (
-                <div
-                  className="system-message"
-                  key={message.id}
-                >
-                  {message.text}
-                </div>
-              );
-            }
-
-            return (
-              <div
-                key={message.id}
-                className={`message-row ${
-                  isOwnMessage
-                    ? "own-message"
-                    : "other-message"
-                }`}
-              >
-                <div className="message-bubble">
-                  <p>{message.text}</p>
-                  <span>
-                    {formatTime(message.createdAt)}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-
-          <div ref={messagesEndRef} />
-
-        </div>
-
-        {/* MESSAGE ERROR */}
-        {messageError && (
-          <p className="chat-window-error">
-            {messageError}
-          </p>
-        )}
-
-        {/* MESSAGE INPUT - ONLY WHEN CHAT IS OPEN */}
-        {!isChatClosed && (
-          <form
-            className="chat-input-form"
-            onSubmit={handleSendMessage}
-          >
-
-            <input
-              type="text"
-              value={messageText}
-              onChange={(event) =>
-                setMessageText(event.target.value)
-              }
-              placeholder="Type your message..."
-              maxLength={2000}
-            />
-
-            <button
-              type="submit"
-              disabled={!messageText.trim()}
+            {/* MESSAGE INPUT */}
+            <form
+              className="chat-input-form"
+              onSubmit={handleSendMessage}
             >
-              Send
-            </button>
 
-          </form>
+              <input
+                type="text"
+                value={messageText}
+                onChange={(event) =>
+                  setMessageText(event.target.value)
+                }
+                placeholder="Type your message..."
+                maxLength={2000}
+              />
+
+              <button
+                type="submit"
+                disabled={!messageText.trim()}
+              >
+                Send
+              </button>
+
+            </form>
+
+          </>
         )}
 
       </div>
