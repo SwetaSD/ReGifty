@@ -30,7 +30,6 @@ function GiftDetails() {
   const [requestMessage, setRequestMessage] = useState("");
   const [existingRequest, setExistingRequest] = useState(null);
 
-  // Fetch gift details
   useEffect(() => {
     const fetchGiftDetails = async () => {
       try {
@@ -57,7 +56,6 @@ function GiftDetails() {
     fetchGiftDetails();
   }, [giftId]);
 
-  // Check whether the user has already requested this gift
   useEffect(() => {
     const checkExistingRequest = async () => {
       try {
@@ -91,7 +89,6 @@ function GiftDetails() {
     checkExistingRequest();
   }, [gift, giftId]);
 
-  // Send exchange request
   const handleExchangeRequest = async () => {
     try {
       setRequestLoading(true);
@@ -125,6 +122,11 @@ function GiftDetails() {
         requesterUid: currentUser.uid,
         ownerUid: gift.ownerUid,
         status: "Pending",
+
+        // NOTIFICATION STATUS
+        sellerNotificationRead: false,
+        buyerNotificationRead: true,
+
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -132,6 +134,8 @@ function GiftDetails() {
       setExistingRequest({
         id: requestRef.id,
         status: "Pending",
+        sellerNotificationRead: false,
+        buyerNotificationRead: true,
       });
 
       setRequestMessage(
@@ -282,19 +286,29 @@ function GiftDetails() {
             </p>
           </div>
 
-          {/* Exchange Request Section */}
           {!isGiftOwner && (
-            <div className="details-section">
-              <h3>Interested in this Gift?</h3>
+            <div className="exchange-request-card">
+              <div className="exchange-request-heading">
+                <h3>Interested in this Gift?</h3>
+                <p>
+                  Found something you like? Send an exchange request
+                  to the owner and start the conversation.
+                </p>
+              </div>
 
               {existingRequest ? (
-                <p>
-                  You have already sent a request.
-                  <br />
-                  Request Status: {existingRequest.status}
-                </p>
+                <div className="exchange-request-status">
+                  <span className="exchange-status-label">
+                    Request already sent
+                  </span>
+                  <span className="exchange-status-value">
+                    {existingRequest.status || "Pending"}
+                  </span>
+                </div>
               ) : gift.status !== "Available" ? (
-                <p>This gift is no longer available.</p>
+                <p className="exchange-unavailable-message">
+                  This gift is no longer available.
+                </p>
               ) : (
                 <button
                   onClick={handleExchangeRequest}
@@ -303,7 +317,10 @@ function GiftDetails() {
                 >
                   {requestLoading
                     ? "Sending Request..."
-                    : "Request to Exchange"}
+                    : "Send Exchange Request"}
+                  {!requestLoading && (
+                    <span className="request-button-arrow">→</span>
+                  )}
                 </button>
               )}
 

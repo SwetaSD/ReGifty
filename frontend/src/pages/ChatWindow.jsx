@@ -4,11 +4,15 @@ import { useEffect, useState, useRef } from "react";
 import {
   collection,
   query,
+  where,
   orderBy,
   onSnapshot,
+  getDocs,
   addDoc,
+  setDoc,
   doc,
   updateDoc,
+  writeBatch,
   serverTimestamp,
   runTransaction,
 } from "firebase/firestore";
@@ -33,10 +37,8 @@ function ChatWindow() {
 
   const [confirming, setConfirming] = useState(false);
 
-  // null means gift existence has not yet been checked
   const [giftDeleted, setGiftDeleted] = useState(null);
 
-  // Prevent displaying chat until closure checks finish
   const [giftCheckComplete, setGiftCheckComplete] = useState(false);
   const [requestCheckComplete, setRequestCheckComplete] = useState(false);
 
@@ -204,19 +206,11 @@ function ChatWindow() {
     return () => unsubscribeRequest();
   }, [chat?.id, chatId]);
 
-  // 4. LOAD MESSAGES ONLY IF CHAT IS OPEN
+  // 4. LOAD MESSAGES FOR BOTH OPEN AND CLOSED CHATS
   useEffect(() => {
     if (!chat || chat.id !== chatId) return;
 
-    // Wait until gift and request status are verified
     if (!closureChecksComplete) return;
-
-    // Do not load or display messages for closed chats
-    if (isChatClosed) {
-      setMessages([]);
-      setMessageText("");
-      return;
-    }
 
     setMessageError("");
 
@@ -257,17 +251,14 @@ function ChatWindow() {
     chat?.id,
     chatId,
     closureChecksComplete,
-    isChatClosed,
   ]);
 
   // 5. AUTO-SCROLL TO LATEST MESSAGE
   useEffect(() => {
-    if (isChatClosed) return;
-
     messagesEndRef.current?.scrollIntoView({
       behavior: "smooth",
     });
-  }, [messages, isChatClosed]);
+  }, [messages]);
 
   // 6. SEND CHAT MESSAGE
   const handleSendMessage = async (event) => {
@@ -324,17 +315,13 @@ function ChatWindow() {
   const handleConfirmExchange = async () => {
     const currentUser = auth.currentUser;
 
-    if (
-      !currentUser ||
-      !requestData ||
-      confirming
-    ) {
+    if (!currentUser || !requestData || confirming) {
       return;
     }
 
     if (!closureChecksComplete || isChatClosed) {
       setConfirmationError(
-        "This listing has been deleted. Exchange confirmation is no longer available."
+        "This listing is no longer available. Exchange confirmation is unavailable."
       );
       return;
     }
@@ -343,74 +330,200 @@ function ChatWindow() {
       setConfirming(true);
       setConfirmationError("");
 
-      const requestRef = doc(
+      const requestId = requestData.id;
+      const requestRef = doc(db, "requests", requestId);
+      const giftRef = doc(db, "gifts", chat.giftId);
+
+      // ATOMIC SINGLE-WINNER TRANSACTION
+      const exchangeFinalized = await runTransaction(
         db,
-        "requests",
-        requestData.id
+        async (transaction) => {
+          const requestSnapshot = await transaction.get(requestRef);
+          const giftSnapshot = await transaction.get(giftRef);
+
+          if (!requestSnapshot.exists()) {
+            throw new Error("Exchange request not found.");
+          }
+
+          if (!giftSnapshot.exists()) {
+            throw new Error("This gift listing has been deleted.");
+          }
+
+          const data = requestSnapshot.data();
+          const gift = giftSnapshot.data();
+
+          if (data.listingDeleted === true) {
+            throw new Error(
+              "This listing has been deleted. Exchange confirmation is no longer available."
+            );
+          }
+
+          if (data.status !== "Accepted") {
+            throw new Error(
+              "This exchange is no longer awaiting confirmation."
+            );
+          }
+
+          if (
+            gift.status !== "Available" ||
+            gift.exchangeConfirmed === true
+          ) {
+            throw new Error(
+              "This gift has already been confirmed with another user."
+            );
+          }
+
+          let ownField;
+          let otherField;
+          let notificationField;
+
+          if (currentUser.uid === data.requesterUid) {
+            // BUYER CONFIRMS: NOTIFY SELLER
+            ownField = "buyerConfirmed";
+            otherField = "sellerConfirmed";
+            notificationField = "sellerNotificationRead";
+          } else if (currentUser.uid === data.ownerUid) {
+            // SELLER CONFIRMS: NOTIFY BUYER
+            ownField = "sellerConfirmed";
+            otherField = "buyerConfirmed";
+            notificationField = "buyerNotificationRead";
+          } else {
+            throw new Error("You are not part of this exchange.");
+          }
+
+          if (data[ownField] === true) {
+            throw new Error("You have already confirmed this exchange.");
+          }
+
+          const changes = {
+            [ownField]: true,
+            [notificationField]: false,
+            updatedAt: serverTimestamp(),
+          };
+
+          const otherPersonAlreadyConfirmed =
+            data[otherField] === true;
+
+          if (!otherPersonAlreadyConfirmed) {
+            transaction.update(requestRef, {
+              ...changes,
+              status: "Accepted",
+            });
+
+            return false;
+          }
+
+          transaction.update(requestRef, {
+            ...changes,
+            status: "Confirmed",
+          });
+
+          transaction.update(giftRef, {
+            status: "Not Available",
+            exchangeConfirmed: true,
+            winningRequestId: requestId,
+            updatedAt: serverTimestamp(),
+          });
+
+          return true;
+        }
       );
 
-      await runTransaction(db, async (transaction) => {
-        const snapshot = await transaction.get(requestRef);
+      if (exchangeFinalized) {
+        // FIND ALL OTHER REQUESTS FOR THIS GIFT
+        const relatedRequestsQuery = query(
+          collection(db, "requests"),
+          where("giftId", "==", chat.giftId)
+        );
 
-        if (!snapshot.exists()) {
-          throw new Error("Exchange request not found.");
-        }
+        const relatedRequestsSnapshot = await getDocs(
+          relatedRequestsQuery
+        );
 
-        const data = snapshot.data();
+        const losingRequests = relatedRequestsSnapshot.docs.filter(
+          (requestDoc) =>
+            requestDoc.id !== requestId &&
+            requestDoc.data().status === "Accepted"
+        );
 
-        if (data.listingDeleted === true) {
-          throw new Error(
-            "This listing has been deleted. Exchange confirmation is no longer available."
+        const closureText =
+          "The owner has already confirmed the exchange of this gift with another user. This chat has been closed.";
+
+        // CLOSE OTHER REQUESTS AND THEIR CHATS
+        const batchSize = 200;
+
+        for (
+          let index = 0;
+          index < losingRequests.length;
+          index += batchSize
+        ) {
+          const batch = writeBatch(db);
+
+          const currentChunk = losingRequests.slice(
+            index,
+            index + batchSize
           );
+
+          currentChunk.forEach((requestDoc) => {
+            const losingRequestRef = doc(
+              db,
+              "requests",
+              requestDoc.id
+            );
+
+            const losingChatRef = doc(
+              db,
+              "chats",
+              requestDoc.id
+            );
+
+            batch.update(losingRequestRef, {
+              status: "Closed",
+              closureReason:
+                "Another exchange was confirmed for this gift.",
+
+              // NOTIFY BOTH PEOPLE ABOUT THE CLOSED EXCHANGE
+              buyerNotificationRead: false,
+              sellerNotificationRead: false,
+
+              updatedAt: serverTimestamp(),
+            });
+
+            batch.update(losingChatRef, {
+              isClosed: true,
+              closedAt: serverTimestamp(),
+            });
+          });
+
+          await batch.commit();
         }
 
-        if (data.status !== "Accepted") {
-          throw new Error(
-            "This exchange is not awaiting confirmation."
-          );
-        }
+        // ADD AUTOMATIC SYSTEM MESSAGE TO EACH CLOSED CHAT
+        await Promise.all(
+          losingRequests.map((requestDoc) => {
+            const closureMessageRef = doc(
+              db,
+              "chats",
+              requestDoc.id,
+              "messages",
+              "system-exchange-closed"
+            );
 
-        let ownField;
-        let otherField;
-
-        if (currentUser.uid === data.requesterUid) {
-          ownField = "buyerConfirmed";
-          otherField = "sellerConfirmed";
-        } else if (currentUser.uid === data.ownerUid) {
-          ownField = "sellerConfirmed";
-          otherField = "buyerConfirmed";
-        } else {
-          throw new Error(
-            "You are not part of this exchange."
-          );
-        }
-
-        if (data[ownField] === true) {
-          throw new Error(
-            "You have already confirmed this exchange."
-          );
-        }
-
-        const bothConfirmed = data[otherField] === true;
-
-        const changes = {
-          [ownField]: true,
-          updatedAt: serverTimestamp(),
-        };
-
-        if (bothConfirmed) {
-          changes.status = "Confirmed";
-        }
-
-        transaction.update(requestRef, changes);
-      });
-
+            return setDoc(closureMessageRef, {
+              type: "system",
+              text: closureText,
+              senderUid: currentUser.uid,
+              createdAt: serverTimestamp(),
+            });
+          })
+        );
+      }
     } catch (err) {
       console.error("Error confirming exchange:", err);
 
       setConfirmationError(
         err.message ||
-        "Unable to confirm the exchange. Please try again."
+          "Unable to confirm the exchange. Please try again."
       );
     } finally {
       setConfirming(false);
@@ -463,8 +576,7 @@ function ChatWindow() {
 
   if (!chat) return null;
 
-  // Wait for gift and request verification before
-  // displaying either messages or the chat input.
+  // WAIT FOR GIFT AND REQUEST VERIFICATION
   if (!closureChecksComplete) {
     return (
       <div className="chat-window-page">
@@ -543,20 +655,52 @@ function ChatWindow() {
         {/* CLOSED CHAT SCREEN */}
         {isChatClosed ? (
 
-          <div className="chat-window-error">
+          <div className="chat-closed-container">
 
-            <h3>Chat Closed</h3>
+            <div className="chat-window-error">
+              <h3>Chat Closed</h3>
 
-            <p>
-              This gift listing has been deleted or removed
-              by its owner.
-            </p>
+              {requestData?.status === "Closed" ? (
+                <p>
+                  The owner has already confirmed the exchange
+                  of this gift with another user. This chat has
+                  been closed.
+                </p>
+              ) : (
+                <p>
+                  This gift listing has been deleted or removed
+                  by its owner.
+                </p>
+              )}
 
-            <p>
-              This conversation is permanently closed.
-              Messaging and exchange confirmation are
-              no longer available.
-            </p>
+              <p>
+                This conversation is permanently closed.
+                Messaging and exchange confirmation are
+                no longer available.
+              </p>
+            </div>
+
+            {/* DISPLAY SAVED CLOSURE SYSTEM MESSAGE */}
+            <div className="chat-messages">
+
+              {messages
+                .filter((message) => message.type === "system")
+                .map((message) => (
+                  <div
+                    className="system-message"
+                    key={message.id}
+                  >
+                    {message.text}
+                  </div>
+                ))}
+
+              {messageError && (
+                <p className="chat-window-error">
+                  {messageError}
+                </p>
+              )}
+
+            </div>
 
             <button
               className="back-to-chats"
@@ -578,44 +722,10 @@ function ChatWindow() {
 
               <div className="exchange-confirmation-panel">
 
-                <h3>Exchange Confirmation</h3>
-
-                <p>
-                  Confirm only when you and the other person
-                  have agreed to the exchange.
-                </p>
-
-                <div className="chat-confirmation-status">
-                  <span>Buyer's Approval</span>
-
-                  <strong>
-                    {buyerConfirmed
-                      ? "Confirmed ✓"
-                      : "Waiting"}
-                  </strong>
-                </div>
-
-                <div className="chat-confirmation-status">
-                  <span>Seller's Approval</span>
-
-                  <strong>
-                    {sellerConfirmed
-                      ? "Confirmed ✓"
-                      : "Waiting"}
-                  </strong>
-                </div>
-
                 {isExchangeConfirmed ? (
 
                   <div className="exchange-confirmed-message">
-
                     <h4>Exchange Confirmed!</h4>
-
-                    <p>
-                      Both buyer and seller have approved.
-                      You can now coordinate delivery.
-                    </p>
-
                   </div>
 
                 ) : (

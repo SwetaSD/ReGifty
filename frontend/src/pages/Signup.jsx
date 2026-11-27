@@ -1,56 +1,58 @@
 
-import { useState, useRef } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import "../styles/Signup.css";
 
-import { db } from "../firebase/firebase";
+import { auth, db } from "../firebase/firebase";
+
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  signOut,
+  deleteUser,
+  updateProfile,
+} from "firebase/auth";
+
 import {
   doc,
-  setDoc,
+  runTransaction,
   serverTimestamp,
-  runTransaction
 } from "firebase/firestore";
-
-import { getAdditionalUserInfo } from "firebase/auth";
-
-
 
 import {
   validateName,
   validateEmail,
   validatePhone,
-  validateOTP,
 } from "../utils/validation";
-
-import {
-  createRecaptchaVerifier,
-  sendPhoneOTP,
-  resetRecaptchaVerifier,
-} from "../firebase/phoneAuth";
 
 function Signup() {
   const navigate = useNavigate();
+
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otp, setOtp] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
+  const [signupComplete, setSignupComplete] = useState(false);
 
-  const confirmationResultRef = useRef(null);
-  const recaptchaRef = useRef(null);
-
-  // Send real OTP through Firebase
-  const handleSendOTP = async (e) => {
+  const handleSignup = async (e) => {
     e.preventDefault();
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const formattedPhone = `+91${phone}`;
 
     if (!validateName(fullName)) {
       setMessage("Please enter a valid full name.");
       return;
     }
 
-    if (!validateEmail(email)) {
+    if (!validateEmail(normalizedEmail)) {
       setMessage("Please enter a valid email address.");
       return;
     }
@@ -60,133 +62,141 @@ function Signup() {
       return;
     }
 
-    setLoading(true);
-    setMessage("");
-
-    try {
-      // Clear any previous reCAPTCHA instance
-      resetRecaptchaVerifier();
-      recaptchaRef.current = null;
-
-      const verifier = createRecaptchaVerifier();
-      recaptchaRef.current = verifier;
-
-      const formattedPhone = `+91${phone}`;
-
-      const confirmation = await sendPhoneOTP(
-        formattedPhone,
-        verifier
-      );
-
-      confirmationResultRef.current = confirmation;
-
-      setOtp("");
-      setOtpSent(true);
-      setMessage("OTP sent successfully!");
-
-    }
-    catch (error) {
-      console.error("Firebase OTP error code:", error.code);
-      console.error("Firebase OTP error message:", error.message);
-
-      setMessage(
-        error.code === "auth/invalid-phone-number"
-          ? "Invalid phone number. Check your number."
-          : error.code === "auth/too-many-requests"
-            ? "Too many attempts. Try again later."
-            : error.code === "auth/quota-exceeded"
-              ? "Firebase SMS quota exceeded. Try again later."
-              : error.code === "auth/captcha-check-failed"
-                ? "reCAPTCHA failed. Please try again."
-                : error.message
-      );
-
-      resetRecaptchaVerifier();
-      recaptchaRef.current = null;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Verify real OTP through Firebase
-  const handleVerifyOTP = async (e) => {
-    e.preventDefault();
-
-    if (!validateOTP(otp)) {
-      setMessage("Please enter a valid 6-digit OTP.");
+    if (password.length < 8) {
+      setMessage("Password must contain at least 8 characters.");
       return;
     }
 
-    if (!confirmationResultRef.current) {
-      setMessage("Please request a new OTP first.");
+    if (password !== confirmPassword) {
+      setMessage("Passwords do not match.");
       return;
     }
 
     setLoading(true);
     setMessage("");
 
+    let createdUser = null;
+    let profileSaved = false;
+
     try {
-      const result = await confirmationResultRef.current.confirm(otp);
+      const credential = await createUserWithEmailAndPassword(
+        auth,
+        normalizedEmail,
+        password
+      );
 
-      const user = result.user;
-      const normalizedEmail = email.trim().toLowerCase();
+      const user = credential.user;
+      createdUser = user;
 
+      await updateProfile(user, {
+        displayName: fullName.trim(),
+      });
 
+      await user.getIdToken(true);
 
-      // Create a unique email index and user profile atomically.
-      const emailId = encodeURIComponent(normalizedEmail);
+      console.log("Firebase ID token refreshed successfully.");
+      console.log("Signup Auth Check:", {
+        createdUserUid: user.uid,
+        currentAuthUid: auth.currentUser?.uid,
+        isSameUser: auth.currentUser?.uid === user.uid,
+        displayName: user.displayName,
+        projectId: db.app.options.projectId,
+      });
 
-      const emailRef = doc(db, "emailIndex", emailId);
       const userRef = doc(db, "users", user.uid);
+
+      const emailId = encodeURIComponent(normalizedEmail);
+      const emailRef = doc(db, "emailIndex", emailId);
+
+      const phoneId = encodeURIComponent(formattedPhone);
+      const phoneRef = doc(db, "phoneIndex", phoneId);
 
       await runTransaction(db, async (transaction) => {
         const userDoc = await transaction.get(userRef);
         const emailDoc = await transaction.get(emailRef);
+        const phoneDoc = await transaction.get(phoneRef);
 
-        // Check whether this phone number already has a ReGifty profile.
         if (userDoc.exists()) {
-          throw new Error("PHONE_ALREADY_REGISTERED");
+          throw new Error("PROFILE_ALREADY_EXISTS");
         }
 
-        // Check whether this email is already registered.
         if (emailDoc.exists()) {
           throw new Error("EMAIL_ALREADY_REGISTERED");
+        }
+
+        if (phoneDoc.exists()) {
+          throw new Error("PHONE_ALREADY_REGISTERED");
         }
 
         transaction.set(emailRef, {
           uid: user.uid,
         });
 
+        transaction.set(phoneRef, {
+          uid: user.uid,
+        });
+
         transaction.set(userRef, {
           fullName: fullName.trim(),
           email: normalizedEmail,
-          phoneNumber: user.phoneNumber || `+91${phone}`,
+          phoneNumber: formattedPhone,
           firebaseUid: user.uid,
+          emailVerified: false,
           createdAt: serverTimestamp(),
         });
       });
 
-      setMessage("Signup successful! Welcome to ReGifty.");
-      navigate("/home");
+      profileSaved = true;
 
-      confirmationResultRef.current = null;
+      await sendEmailVerification(user);
+      await signOut(auth);
 
-      if (recaptchaRef.current) {
-        recaptchaRef.current.clear();
-        recaptchaRef.current = null;
-      }
+      setSignupComplete(true);
+      setMessage(
+        "Verification email sent successfully! Please check your inbox and verify your email before logging in."
+      );
 
     } catch (error) {
-      console.error("OTP verification error:", error);
+      console.error("Signup error:", error.code, error.message);
 
-      if (error.message === "PHONE_ALREADY_REGISTERED") {
-        setMessage("This phone number is already registered. Please login.");
-      } else if (error.message === "EMAIL_ALREADY_REGISTERED") {
-        setMessage("This email is already registered. Please login.");
-      } else if (error.code === "auth/invalid-verification-code") {
-        setMessage("Incorrect OTP. Please enter the correct code.");
-      } else if (error.code === "auth/code-expired") {
-        setMessage("OTP expired. Please request a new OTP.");
+      if (createdUser && !profileSaved) {
+        try {
+          await deleteUser(createdUser);
+        } catch (deleteError) {
+          console.error("Account rollback error:", deleteError);
+        }
+      }
+
+      if (createdUser && profileSaved) {
+        try {
+          await signOut(auth);
+        } catch (signOutError) {
+          console.error("Sign out error:", signOutError);
+        }
+      }
+
+      if (error.message === "EMAIL_ALREADY_REGISTERED") {
+        setMessage(
+          "This email is already registered or reserved. Please use another email or login."
+        );
+      } else if (error.message === "PHONE_ALREADY_REGISTERED") {
+        setMessage(
+          "This phone number is already registered. Please login."
+        );
+      } else if (error.code === "auth/email-already-in-use") {
+        setMessage(
+          "This email is already registered. Please login."
+        );
+      } else if (error.code === "auth/invalid-email") {
+        setMessage("Please enter a valid email address.");
+      } else if (error.code === "auth/weak-password") {
+        setMessage("Please choose a stronger password.");
+      } else if (error.code === "auth/too-many-requests") {
+        setMessage("Too many attempts. Please try again later.");
+      } else if (createdUser && profileSaved) {
+        setMessage(
+          "Your account was created, but the verification email could not be sent. Please try again later."
+        );
       } else {
         setMessage("Signup failed. Please try again.");
       }
@@ -196,17 +206,33 @@ function Signup() {
     }
   };
 
-  // Return to the original signup form
-  const handleChangePhone = () => {
-    confirmationResultRef.current = null;
-
-    resetRecaptchaVerifier();
-    recaptchaRef.current = null;
-
-    setOtpSent(false);
-    setOtp("");
-    setMessage("");
-  };
+  const EyeIcon = ({ visible }) => (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {visible ? (
+        <>
+          <path d="M3 3l18 18" />
+          <path d="M10.6 10.6a2 2 0 002.8 2.8" />
+          <path d="M9.9 5.2A10.8 10.8 0 0112 5c5 0 8.5 4.5 9.5 7-.4 1-1.2 2.1-2.2 3.1" />
+          <path d="M6.2 6.2C3.8 7.7 2.5 10 2.5 12c1 2.5 4.5 7 9.5 7 1.2 0 2.3-.3 3.3-.7" />
+        </>
+      ) : (
+        <>
+          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+          <circle cx="12" cy="12" r="3" />
+        </>
+      )}
+    </svg>
+  );
 
   return (
     <div className="auth-page">
@@ -246,14 +272,18 @@ function Signup() {
           <section className="form-panel">
             <div className="form-content">
 
-              <h2>Create account</h2>
+              <h2>
+                {signupComplete ? "Verify your email" : "Create account"}
+              </h2>
 
               <p className="form-subtitle">
-                Join the ReGifty community
+                {signupComplete
+                  ? "One last step to join ReGifty"
+                  : "Join the ReGifty community"}
               </p>
 
-              {!otpSent ? (
-                <form onSubmit={handleSendOTP}>
+              {!signupComplete ? (
+                <form onSubmit={handleSignup}>
 
                   <input
                     type="text"
@@ -285,66 +315,109 @@ function Signup() {
                     required
                   />
 
+                  <div className="password-input-wrapper">
+                    <input
+                      className="password-input"
+                      type={showPassword ? "text" : "password"}
+                      placeholder="Create Password (minimum 8 characters)"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      title={showPassword ? "Hide password" : "Show password"}
+                    >
+                      <EyeIcon visible={showPassword} />
+                    </button>
+                  </div>
+
+                  <div className="password-input-wrapper">
+                    <input
+                      className="password-input"
+                      type={showConfirmPassword ? "text" : "password"}
+                      placeholder="Confirm Password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      onClick={() =>
+                        setShowConfirmPassword(!showConfirmPassword)
+                      }
+                      aria-label={
+                        showConfirmPassword
+                          ? "Hide confirm password"
+                          : "Show confirm password"
+                      }
+                      title={
+                        showConfirmPassword
+                          ? "Hide password"
+                          : "Show password"
+                      }
+                    >
+                      <EyeIcon visible={showConfirmPassword} />
+                    </button>
+                  </div>
+
                   <button
                     type="submit"
                     className="auth-button"
                     disabled={loading}
                   >
-                    {loading ? "Sending OTP..." : "Continue with OTP"}
+                    {loading ? "Creating account..." : "Create Account"}
                   </button>
 
                 </form>
               ) : (
-                <form onSubmit={handleVerifyOTP}>
+                <div className="verification-message">
 
-                  <p className="otp-instruction">
-                    Enter the 6-digit OTP sent to +91 {phone}
+                  <p>
+                    <strong>Check your email inbox.</strong>
                   </p>
 
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="Enter 6-digit OTP"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(e) =>
-                      setOtp(
-                        e.target.value.replace(/\D/g, "").slice(0, 6)
-                      )
-                    }
-                    required
-                  />
+                  <p>
+                    We have sent a verification link to:
+                  </p>
 
-                  <button
-                    type="submit"
-                    className="auth-button"
-                    disabled={loading}
-                  >
-                    {loading ? "Verifying..." : "Verify & Create Account"}
-                  </button>
+                  <p>
+                    <strong>{email.trim().toLowerCase()}</strong>
+                  </p>
+
+                  <p>
+                    Open the email and click the verification link.
+                    Once verified, you can log in to ReGifty.
+                  </p>
 
                   <button
                     type="button"
-                    className="text-button"
-                    onClick={handleChangePhone}
-                    disabled={loading}
+                    className="auth-button"
+                    onClick={() => navigate("/login")}
                   >
-                    Change phone number
+                    Go to Login
                   </button>
 
-                </form>
+                </div>
               )}
-
-              {/* Firebase reCAPTCHA container */}
-              <div id="recaptcha-container"></div>
 
               {message && (
                 <p className="auth-message">{message}</p>
               )}
 
-              <p className="switch-auth">
-                Already a member? <Link to="/login">Login</Link>
-              </p>
+              {!signupComplete && (
+                <p className="switch-auth">
+                  Already a member? <Link to="/login">Login</Link>
+                </p>
+              )}
 
               <p className="privacy-note">
                 Your personal contact details will not be visible to other

@@ -150,6 +150,49 @@
   border-color: #bd624a;
 }
 
+/* Password fields with show/hide eye buttons */
+.password-input-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.form-content .password-input-wrapper .password-input {
+  padding-right: 48px;
+}
+
+.password-toggle {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #aaa4a0;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.password-toggle:hover {
+  color: #d4775d;
+}
+
+.password-toggle:focus-visible {
+  outline: 2px solid #bd624a;
+  outline-offset: 3px;
+  border-radius: 5px;
+}
+
+.password-toggle svg {
+  display: block;
+}
+
+
 .auth-button {
   min-height: 48px;
   border: none;

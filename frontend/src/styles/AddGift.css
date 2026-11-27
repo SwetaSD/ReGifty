@@ -155,3 +155,37 @@
   opacity: 0.6;
   cursor: not-allowed;
 }
+.gift-success-container {
+    margin: 20px 0;
+    padding: 18px;
+    background: rgba(76, 175, 80, 0.08);
+    border: 1px solid rgba(76, 175, 80, 0.35);
+    border-radius: 12px;
+    text-align: center;
+}
+
+.gift-success-container .success-message {
+    margin: 0 0 14px;
+    color: #75d18a;
+    font-weight: 600;
+    line-height: 1.6;
+}
+
+.view-my-gifts-button {
+    padding: 11px 22px;
+    background: #bd634b;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.25s ease;
+}
+
+.view-my-gifts-button:hover {
+    background: #a94f39;
+    transform: translateY(-2px);
+    box-shadow: 0 5px 15px rgba(189, 99, 75, 0.2);
+}

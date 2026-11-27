@@ -129,6 +129,12 @@ function Chats() {
 
   return (
     <div className="chats-page">
+      <button
+        className="requests-back-button"
+        onClick={() => navigate("/home")}
+      >
+        ← Back to Home
+      </button>
       <div className="chats-container">
 
         <div className="chats-header">

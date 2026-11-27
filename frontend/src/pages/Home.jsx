@@ -8,8 +8,14 @@ import {
   query,
   where,
   onSnapshot,
+  getDoc,
+  doc,
 } from "firebase/firestore";
 import { auth, db } from "../firebase/firebase";
+
+import homeLivingImage from "../assets/home-living.jpeg";
+import electronicsGadgets from "../assets/Electronics-Gadgets.jpeg";
+import lifestyleHobbies from "../assets/lifestyle-hobbies.jpeg";
 
 const categories = [
   {
@@ -21,35 +27,141 @@ const categories = [
   },
   {
     name: "Home & Living",
-    image:
-      "https://images.openai.com/static-rsc-4/guG-1jA6TlvtseDkniUO9FNt_rAXFqoALAeCKDwmqJzsv_XMrwORAbiOngcTUUczecnBWcb758pk7eX427l60oCawVBvVQ8neUr9jsbm0p7UkGR5RwCy0G00weWr1wCdl-yy_aQKSDgnWxt04ZtMbRfZsR3BRly5NNljQl_hDSI?purpose=inline",
+    image: homeLivingImage,
     description: "Make every corner a little more special.",
     icon: "⌂",
   },
   {
     name: "Electronics & Gadgets",
-    image:
-      "https://images.openai.com/static-rsc-4/gfJGFbsPuiknm94UsQJfBDeQc1HWQ-d0zajnkn7JVI1yHr0cLw56CkVzLBTrsr2SjCuPf1FaN3m_JePDZYi_vcqrDMMCahfnFTApORnCdeAXeI-C7bfFgme1IiqTS-CnAoFSmebPElsUW46kDTqdjAdlq-sEjAP98gqXvkU-w0?purpose=inline",
+    image: electronicsGadgets,
     description: "Discover gadgets worth exchanging.",
     icon: "⌘",
   },
   {
     name: "Lifestyle & Hobbies",
-    image:
-      "https://images.openai.com/static-rsc-4/iKDb_Lysy2CzUKBRAk_n90NspcAmkzzoksliH-lMVXviQZ43_gj6BFoFU5BgddkbJZshFzyInxjluHau58gXDhvTyP0BaxK6ZPDgwiX8y1VKp2CB4oB4xFsaszQQ1WEv6-ECr30mWXvjMEGm64LV_uQz3mLuo?purpose=inline",
+    image: lifestyleHobbies,
     description: "Find something that matches your interests.",
     icon: "♡",
   },
 ];
 
+// GENERATE PROFILE INITIALS FROM FULL NAME
+const getProfileInitials = (fullName) => {
+  if (!fullName || typeof fullName !== "string") {
+    return "U";
+  }
+
+  const nameParts = fullName.trim().split(/\s+/).filter(Boolean);
+
+  if (nameParts.length === 0) {
+    return "U";
+  }
+
+  if (nameParts.length === 1) {
+    return nameParts[0].substring(0, 2).toUpperCase();
+  }
+
+  return (
+    nameParts[0][0] + nameParts[nameParts.length - 1][0]
+  ).toUpperCase();
+};
+
 function Home() {
   const navigate = useNavigate();
+
   const [notificationCount, setNotificationCount] = useState(0);
 
+  // PROFILE INITIALS
+  const [profileInitials, setProfileInitials] = useState("U");
+
+  // FETCH LOGGED-IN USER'S NAME
+  useEffect(() => {
+    const fetchUserName = async () => {
+      const currentUser = auth.currentUser;
+
+      if (!currentUser) {
+        setProfileInitials("U");
+        return;
+      }
+
+      try {
+        const userRef = doc(db, "users", currentUser.uid);
+        const userSnapshot = await getDoc(userRef);
+
+        if (userSnapshot.exists()) {
+          const userData = userSnapshot.data();
+
+          setProfileInitials(
+            getProfileInitials(userData.fullName)
+          );
+        } else {
+          setProfileInitials("U");
+        }
+      } catch (error) {
+        console.error("Error fetching profile name:", error);
+        setProfileInitials("U");
+      }
+    };
+
+    fetchUserName();
+  }, []);
+
+  // RECENTLY LISTED GIFTS
+  const [recentGifts, setRecentGifts] = useState([]);
+  const [recentLoading, setRecentLoading] = useState(true);
+  const [recentError, setRecentError] = useState("");
+
+  // FETCH OTHER USERS' AVAILABLE LISTINGS IN REAL TIME
   useEffect(() => {
     const currentUser = auth.currentUser;
 
-    if (!currentUser) return;
+    if (!currentUser) {
+      setRecentLoading(false);
+      return;
+    }
+
+    const giftsQuery = query(
+      collection(db, "gifts"),
+      where("status", "==", "Available")
+    );
+
+    const unsubscribeGifts = onSnapshot(
+      giftsQuery,
+      (snapshot) => {
+        const availableGifts = snapshot.docs
+          .map((document) => ({
+            id: document.id,
+            ...document.data(),
+          }))
+          .filter((gift) => gift.ownerUid !== currentUser.uid)
+          .sort((a, b) => {
+            const dateA = a.createdAt?.toMillis?.() || 0;
+            const dateB = b.createdAt?.toMillis?.() || 0;
+            return dateB - dateA;
+          });
+
+        setRecentGifts(availableGifts);
+        setRecentError("");
+        setRecentLoading(false);
+      },
+      (error) => {
+        console.error("Error loading recently listed gifts:", error);
+        setRecentError("Unable to load recently listed gifts.");
+        setRecentLoading(false);
+      }
+    );
+
+    return () => unsubscribeGifts();
+  }, []);
+
+  // LIVE NOTIFICATION COUNT FOR BUYER AND SELLER
+  useEffect(() => {
+    const currentUser = auth.currentUser;
+
+    if (!currentUser) {
+      setNotificationCount(0);
+      return;
+    }
 
     let buyerRequests = [];
     let sellerRequests = [];
@@ -57,6 +169,7 @@ function Home() {
     const updateNotificationCount = () => {
       const allRequests = new Map();
 
+      // COMBINE BOTH REQUEST LISTENERS WITHOUT DUPLICATES
       [...buyerRequests, ...sellerRequests].forEach((request) => {
         allRequests.set(request.id, request);
       });
@@ -64,23 +177,22 @@ function Home() {
       let count = 0;
 
       allRequests.forEach((request) => {
-        if (request.status !== "Accepted") return;
+        const isBuyer =
+          request.requesterUid === currentUser.uid;
 
-        const isBuyer = request.requesterUid === currentUser.uid;
-        const isSeller = request.ownerUid === currentUser.uid;
+        const isSeller =
+          request.ownerUid === currentUser.uid;
 
-        if (!isBuyer && !isSeller) return;
-
-        const myConfirmation = isBuyer
-          ? request.buyerConfirmed === true
-          : request.sellerConfirmed === true;
-
-        const otherConfirmation = isBuyer
-          ? request.sellerConfirmed === true
-          : request.buyerConfirmed === true;
-
-        if (!myConfirmation && otherConfirmation) {
-          count++;
+        if (isBuyer) {
+          // BUYER'S UNREAD NOTIFICATIONS
+          if (request.buyerNotificationRead === false) {
+            count++;
+          }
+        } else if (isSeller) {
+          // SELLER'S UNREAD NOTIFICATIONS
+          if (request.sellerNotificationRead === false) {
+            count++;
+          }
         }
       });
 
@@ -107,7 +219,9 @@ function Home() {
 
         updateNotificationCount();
       },
-      (error) => console.error("Buyer notification listener:", error)
+      (error) => {
+        console.error("Buyer notification listener:", error);
+      }
     );
 
     const unsubscribeSeller = onSnapshot(
@@ -120,7 +234,9 @@ function Home() {
 
         updateNotificationCount();
       },
-      (error) => console.error("Seller notification listener:", error)
+      (error) => {
+        console.error("Seller notification listener:", error);
+      }
     );
 
     return () => {
@@ -138,6 +254,16 @@ function Home() {
     }
   };
 
+  // OPEN EXPLORE WITH THE SELECTED EXCHANGE MODE
+  const openExchangeMode = (mode) => {
+    navigate(`/explore?exchangeMode=${encodeURIComponent(mode)}`);
+  };
+
+  // OPEN EXPLORE WITH THE SELECTED CATEGORY
+  const openCategory = (category) => {
+    navigate(`/explore?category=${encodeURIComponent(category)}`);
+  };
+
   return (
     <div className="home-page">
       {/* NAVBAR */}
@@ -147,7 +273,14 @@ function Home() {
         </a>
 
         <nav className="home-nav-links">
-          <a href="#categories">Explore</a>
+
+          <button
+            type="button"
+            onClick={() => navigate("/explore")}
+            className="nav-link-button"
+          >
+            Explore
+          </button>
 
           <button
             type="button"
@@ -190,7 +323,7 @@ function Home() {
             aria-label="Profile"
             onClick={() => navigate("/profile")}
           >
-            P
+            {profileInitials}
           </button>
 
           <button onClick={handleLogout} className="logout-btn">
@@ -264,22 +397,52 @@ function Home() {
             <div className="exchange-card">
               <div className="exchange-icon">⇄</div>
               <h3>Swap</h3>
-              <p>Exchange gifts directly with someone who has what you want.</p>
-              <a href="#categories">Explore swaps →</a>
+              <p>
+                Exchange gifts directly with someone who has what you want.
+              </p>
+              <a
+                href="/explore?exchangeMode=Swap"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openExchangeMode("Swap");
+                }}
+              >
+                Explore swaps →
+              </a>
             </div>
 
             <div className="exchange-card featured-exchange">
               <div className="exchange-icon">₹</div>
               <h3>Swap + Money</h3>
-              <p>Exchange gifts and add money to balance the difference.</p>
-              <a href="#categories">Explore exchanges →</a>
+              <p>
+                Exchange gifts and add money to balance the difference.
+              </p>
+              <a
+                href="/explore?exchangeMode=Swap%20%2B%20Money"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openExchangeMode("Swap + Money");
+                }}
+              >
+                Explore exchanges →
+              </a>
             </div>
 
             <div className="exchange-card">
               <div className="exchange-icon">♧</div>
               <h3>Buy / Sell</h3>
-              <p>Find a gift you love or sell something you no longer need.</p>
-              <a href="#categories">Explore marketplace →</a>
+              <p>
+                Find a gift you love or sell something you no longer need.
+              </p>
+              <a
+                href="/explore?exchangeMode=Buy%2FSell"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openExchangeMode("Buy/Sell");
+                }}
+              >
+                Explore marketplace →
+              </a>
             </div>
           </div>
         </section>
@@ -295,9 +458,13 @@ function Home() {
           <div className="category-grid">
             {categories.map((category) => (
               <a
-                href="#recently-listed"
+                href={`/explore?category=${encodeURIComponent(category.name)}`}
                 className="category-card"
                 key={category.name}
+                onClick={(e) => {
+                  e.preventDefault();
+                  openCategory(category.name);
+                }}
               >
                 <img src={category.image} alt={category.name} />
 
@@ -332,14 +499,80 @@ function Home() {
             </button>
           </div>
 
-          <div className="empty-gifts">
-            <div className="empty-gifts-icon">♧</div>
-            <h3>New gifts are on their way!</h3>
-            <p>
-              Gifts listed by the ReGifty community will appear here.
-              Keep exploring and find your next favourite thing.
-            </p>
-          </div>
+          {recentLoading && (
+            <div className="empty-gifts">
+              <h3>Loading gifts...</h3>
+            </div>
+          )}
+
+          {!recentLoading && recentError && (
+            <div className="empty-gifts">
+              <h3>{recentError}</h3>
+            </div>
+          )}
+
+          {!recentLoading && !recentError && recentGifts.length === 0 && (
+            <div className="empty-gifts">
+              <div className="empty-gifts-icon">♧</div>
+              <h3>No gifts listed yet!</h3>
+              <p>
+                New gifts from the ReGifty community will appear here.
+                Keep exploring and find your next favourite thing.
+              </p>
+            </div>
+          )}
+
+          {!recentLoading && !recentError && recentGifts.length > 0 && (
+            <div className="recent-gifts-grid">
+              {recentGifts.map((gift) => (
+                <div
+                  className="recent-gift-card"
+                  key={gift.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => navigate(`/gift/${gift.id}`)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      navigate(`/gift/${gift.id}`);
+                    }
+                  }}
+                >
+                  {gift.imageUrls?.[0] ? (
+                    <img
+                      src={gift.imageUrls[0]}
+                      alt={gift.giftName || "Gift"}
+                      className="recent-gift-image"
+                    />
+                  ) : (
+                    <div className="recent-gift-image recent-gift-no-image">
+                      ♧
+                    </div>
+                  )}
+
+                  <div className="recent-gift-content">
+                    <h3>{gift.giftName || "Untitled Gift"}</h3>
+
+                    <p className="recent-gift-category">
+                      {gift.category || "Uncategorized"}
+                    </p>
+
+                    <p className="recent-gift-value">
+                      Estimated Value: ₹{gift.estimatedValue ?? "N/A"}
+                    </p>
+
+                    <span className="recent-gift-mode">
+                      {gift.exchangeMode || "Exchange"}
+                    </span>
+
+                    <span className="recent-gift-view">
+                      View Details →
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* HOW IT WORKS */}

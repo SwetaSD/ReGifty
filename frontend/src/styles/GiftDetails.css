@@ -16,6 +16,7 @@
   cursor: pointer;
   margin-bottom: 30px;
   font-size: 14px;
+  transition: all 0.25s ease;
 }
 
 .back-to-explore:hover {
@@ -57,6 +58,7 @@
   border-radius: 8px;
   cursor: pointer;
   border: 2px solid transparent;
+  transition: border-color 0.2s ease;
 }
 
 .gift-thumbnail-list img.active-thumbnail {
@@ -118,6 +120,117 @@
   text-align: right;
 }
 
+/* Exchange Request Card */
+.exchange-request-card {
+  margin-top: 28px;
+  padding: 26px;
+  background: linear-gradient(145deg, #191611, #11100d);
+  border: 1px solid rgba(213, 161, 74, 0.28);
+  border-radius: 15px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+}
+
+.exchange-request-heading h3 {
+  color: #e5b45f;
+  font-size: 21px;
+  font-weight: 600;
+  margin: 0 0 9px;
+}
+
+.exchange-request-heading p {
+  color: #aaa49a;
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 0 0 22px;
+  max-width: 440px;
+}
+
+.request-exchange-button {
+  width: 100%;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 13px 22px;
+  background: linear-gradient(135deg, #e5b45f, #c99135);
+  color: #17110a;
+  border: none;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  box-shadow: 0 5px 15px rgba(213, 161, 74, 0.15);
+  transition: transform 0.2s ease, box-shadow 0.2s ease,
+    background 0.2s ease;
+}
+
+.request-exchange-button:hover:not(:disabled) {
+  background: linear-gradient(135deg, #f0c779, #d5a14a);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(213, 161, 74, 0.25);
+}
+
+.request-exchange-button:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.request-exchange-button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.request-button-arrow {
+  font-size: 20px;
+  line-height: 1;
+  transition: transform 0.2s ease;
+}
+
+.request-exchange-button:hover .request-button-arrow {
+  transform: translateX(4px);
+}
+
+/* Existing request status */
+.exchange-request-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+  background: rgba(213, 161, 74, 0.08);
+  border: 1px solid rgba(213, 161, 74, 0.2);
+  border-radius: 9px;
+}
+
+.exchange-status-label {
+  color: #c5bba9;
+  font-size: 13px;
+}
+
+.exchange-status-value {
+  color: #e5b45f;
+  background: rgba(213, 161, 74, 0.12);
+  padding: 5px 12px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.exchange-unavailable-message {
+  color: #c9a1a1 !important;
+  margin: 0;
+}
+
+.request-message {
+  margin: 14px 0 0;
+  color: #8bd9a2 !important;
+  font-size: 13px !important;
+  line-height: 1.6;
+}
+
 .gift-details-message {
   min-height: 100vh;
   display: flex;
@@ -152,5 +265,18 @@
 
   .gift-details-content h1 {
     font-size: 26px;
+  }
+
+  .exchange-request-card {
+    padding: 21px 18px;
+  }
+
+  .exchange-request-heading h3 {
+    font-size: 19px;
+  }
+
+  .request-exchange-button {
+    min-height: 48px;
+    font-size: 14px;
   }
 }

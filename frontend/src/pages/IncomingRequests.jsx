@@ -31,6 +31,7 @@ function IncomingRequests() {
     const currentUser = auth.currentUser;
 
     if (!currentUser) {
+      setLoading(false);
       return;
     }
 
@@ -47,6 +48,45 @@ function IncomingRequests() {
         });
 
         const uniqueRequests = Array.from(requestMap.values());
+
+        // MARK ONLY THE LOGGED-IN USER'S NOTIFICATIONS AS READ
+        const notificationUpdates = uniqueRequests
+          .filter((request) => {
+            const isBuyer =
+              request.requesterUid === currentUser.uid;
+
+            const isSeller =
+              request.ownerUid === currentUser.uid;
+
+            if (isSeller && request.sellerNotificationRead === false) {
+              return true;
+            }
+
+            if (isBuyer && request.buyerNotificationRead === false) {
+              return true;
+            }
+
+            return false;
+          })
+          .map((request) => {
+            const isBuyer =
+              request.requesterUid === currentUser.uid;
+
+            const fieldToUpdate = isBuyer
+              ? "buyerNotificationRead"
+              : "sellerNotificationRead";
+
+            return updateDoc(
+              doc(db, "requests", request.id),
+              {
+                [fieldToUpdate]: true,
+              }
+            );
+          });
+
+        if (notificationUpdates.length > 0) {
+          await Promise.all(notificationUpdates);
+        }
 
         // CHECK WHETHER EACH ORIGINAL GIFT STILL EXISTS
         const requestsWithGiftStatus = await Promise.all(
@@ -202,6 +242,7 @@ function IncomingRequests() {
         const batch = writeBatch(db);
 
         const chatRef = doc(db, "chats", requestId);
+        const giftRef = doc(db, "gifts", request.giftId);
 
         const systemMessage =
           "Your exchange request has been accepted! You can now continue chatting here.";
@@ -222,18 +263,24 @@ function IncomingRequests() {
           lastMessageAt: serverTimestamp(),
         });
 
-        // 2. UPDATE REQUEST STATUS
+        // 2. UPDATE REQUEST AND NOTIFY BUYER
         batch.update(requestRef, {
           status: "Accepted",
+          buyerNotificationRead: false,
           updatedAt: serverTimestamp(),
         });
 
-        // 3. COMMIT CHAT AND REQUEST TOGETHER
+        // 3. TOUCH THE GIFT DOCUMENT
+        batch.update(giftRef, {
+          requestActivityAt: serverTimestamp(),
+        });
+
+        // 4. COMMIT ALL CHANGES
         await batch.commit();
 
         requestAccepted = true;
 
-        // 4. CREATE SYSTEM MESSAGE AFTER CHAT EXISTS
+        // 5. CREATE SYSTEM MESSAGE
         const messageRef = doc(
           collection(chatRef, "messages"),
           "system-accepted"
@@ -264,6 +311,7 @@ function IncomingRequests() {
       } else if (newStatus === "Rejected") {
         await updateDoc(requestRef, {
           status: "Rejected",
+          buyerNotificationRead: false,
           updatedAt: serverTimestamp(),
         });
       }
@@ -316,7 +364,6 @@ function IncomingRequests() {
 
   return (
     <div className="incoming-requests-page">
-
       <button
         className="requests-back-button"
         onClick={() => navigate("/home")}
@@ -348,7 +395,6 @@ function IncomingRequests() {
         </div>
       ) : (
         <div className="requests-grid">
-
           {requests.map((request) => {
             const isBuyer =
               request.requesterUid === currentUid;
@@ -379,12 +425,14 @@ function IncomingRequests() {
               request.listingDeleted === true ||
               request.giftDeleted === true;
 
+            const isRequestClosed =
+              request.status === "Closed";
+
             return (
               <div
                 className="request-card"
                 key={request.id}
               >
-
                 <h3>{request.giftName}</h3>
 
                 <p>
@@ -396,7 +444,7 @@ function IncomingRequests() {
                 <div className="request-status">
                   Status: <strong>
                     {request.status === "Confirmed"
-                      ? "Accepted"
+                      ? "Confirmed"
                       : request.status}
                   </strong>
                 </div>
@@ -419,7 +467,6 @@ function IncomingRequests() {
                       </p>
                     </div>
 
-                    {/* CHAT CLOSED */}
                     <div className="exchange-confirmation">
                       <h4>Chat Closed</h4>
 
@@ -432,14 +479,33 @@ function IncomingRequests() {
                   </>
                 )}
 
-                {/* ALL ACTIVE REQUEST ACTIONS */}
-                {!isListingDeleted && (
+                {/* REQUEST CLOSED */}
+                {!isListingDeleted && isRequestClosed && (
+                  <div className="exchange-confirmation">
+                    <h4>Exchange Closed</h4>
+
+                    <p>
+                      The owner has already confirmed the exchange
+                      of this gift with another user. This chat
+                      has been closed.
+                    </p>
+
+                    <button
+                      className="open-chat-button"
+                      onClick={() => handleOpenChat(request)}
+                    >
+                      View Closed Chat
+                    </button>
+                  </div>
+                )}
+
+                {/* ACTIVE REQUEST ACTIONS */}
+                {!isListingDeleted && !isRequestClosed && (
                   <>
                     {/* PENDING REQUEST */}
                     {request.status === "Pending" && (
                       isSeller ? (
                         <div className="request-actions">
-
                           <button
                             className="accept-request-button"
                             disabled={updatingId === request.id}
@@ -467,7 +533,6 @@ function IncomingRequests() {
                           >
                             Reject
                           </button>
-
                         </div>
                       ) : (
                         <p>
@@ -487,12 +552,10 @@ function IncomingRequests() {
                     {/* ACCEPTED REQUEST */}
                     {request.status === "Accepted" && (
                       <div className="exchange-confirmation">
-
                         <h4>Exchange Confirmation</h4>
 
                         <div className="confirmation-status">
                           <span>Buyer approval</span>
-
                           <strong>
                             {buyerConfirmed
                               ? "Confirmed ✓"
@@ -502,7 +565,6 @@ function IncomingRequests() {
 
                         <div className="confirmation-status">
                           <span>Seller approval</span>
-
                           <strong>
                             {sellerConfirmed
                               ? "Confirmed ✓"
@@ -547,19 +609,17 @@ function IncomingRequests() {
                         >
                           Open Chat
                         </button>
-
                       </div>
                     )}
 
                     {/* BOTH USERS CONFIRMED */}
                     {request.status === "Confirmed" && (
                       <div className="exchange-confirmation">
-
                         <h4>Exchange Confirmed!</h4>
 
                         <div className="confirmation-status">
                           <span>Buyer approval</span>
-                          <strong>Confirmed</strong>  
+                          <strong>Confirmed</strong>
                         </div>
 
                         <div className="confirmation-status">
@@ -578,16 +638,13 @@ function IncomingRequests() {
                         >
                           Open Chat
                         </button>
-
                       </div>
                     )}
                   </>
                 )}
-
               </div>
             );
           })}
-
         </div>
       )}
     </div>

@@ -5,82 +5,25 @@ import {
   getDocs,
   query,
   where,
+  doc,
+  getDoc,
 } from "firebase/firestore";
 import { db, auth } from "../firebase/firebase";
 import "../styles/ExploreGifts.css";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 
 function ExploreGifts() {
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [gifts, setGifts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [userCity, setUserCity] = useState("");
 
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [selectedExchangeMode, setSelectedExchangeMode] = useState("All");
-
-  useEffect(() => {
-    const fetchGifts = async () => {
-      try {
-        const currentUser = auth.currentUser;
-
-        if (!currentUser) {
-          throw new Error("Please log in to explore gifts.");
-        }
-
-        // Fetch available gifts
-        const giftsQuery = query(
-          collection(db, "gifts"),
-          where("status", "==", "Available")
-        );
-
-        const snapshot = await getDocs(giftsQuery);
-
-        const giftList = snapshot.docs.map((document) => ({
-          id: document.id,
-          ...document.data(),
-        }));
-
-        // Hide gifts listed by the logged-in user
-        const otherUsersGifts = giftList.filter(
-          (gift) => gift.ownerUid !== currentUser.uid
-        );
-
-        // Fetch exchange requests sent by the logged-in user
-        const requestsQuery = query(
-          collection(db, "requests"),
-          where("requesterUid", "==", currentUser.uid)
-        );
-
-        const requestsSnapshot = await getDocs(requestsQuery);
-
-        // Match each request with its gift ID
-        const requestStatusMap = {};
-
-        requestsSnapshot.docs.forEach((requestDoc) => {
-          const request = requestDoc.data();
-          requestStatusMap[request.giftId] = request.status;
-        });
-
-        // Add request status to the corresponding gift
-        const giftsWithRequestStatus = otherUsersGifts.map((gift) => ({
-          ...gift,
-          requestStatus: requestStatusMap[gift.id] || null,
-        }));
-
-        setGifts(giftsWithRequestStatus);
-      } catch (err) {
-        console.error("Error fetching gifts:", err);
-        setError(err.message || "Unable to load gifts. Please try again.");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchGifts();
-  }, []);
 
   const categories = [
     "All",
@@ -97,6 +40,112 @@ function ExploreGifts() {
     "Buy/Sell",
   ];
 
+  // READ CATEGORY AND EXCHANGE MODE FROM HOME PAGE URL
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+
+    const category = params.get("category");
+    const exchangeMode = params.get("exchangeMode");
+
+    setSelectedCategory(
+      categories.includes(category) ? category : "All"
+    );
+
+    setSelectedExchangeMode(
+      exchangeModes.includes(exchangeMode) ? exchangeMode : "All"
+    );
+  }, [location.search]);
+
+  // FETCH GIFTS FROM THE LOGGED-IN USER'S CITY ONLY
+  useEffect(() => {
+    const fetchGifts = async () => {
+      try {
+        setLoading(true);
+        setError("");
+
+        const currentUser = auth.currentUser;
+
+        if (!currentUser) {
+          throw new Error("Please log in to explore gifts.");
+        }
+
+        // FETCH THE LOGGED-IN USER'S PRIVATE PROFILE
+        const userRef = doc(db, "users", currentUser.uid);
+        const userSnapshot = await getDoc(userRef);
+
+        if (!userSnapshot.exists()) {
+          throw new Error("Your profile could not be found.");
+        }
+
+        const profile = userSnapshot.data();
+        const city = profile.city?.trim();
+
+        if (!city) {
+          throw new Error(
+            "Please complete your city details in your profile before exploring gifts."
+          );
+        }
+
+        setUserCity(city);
+
+        // FETCH AVAILABLE GIFTS
+        const giftsQuery = query(
+          collection(db, "gifts"),
+          where("status", "==", "Available")
+        );
+
+        const snapshot = await getDocs(giftsQuery);
+
+        const giftList = snapshot.docs.map((document) => ({
+          id: document.id,
+          ...document.data(),
+        }));
+
+        // SHOW ONLY OTHER USERS' GIFTS FROM THE SAME CITY
+        const sameCityGifts = giftList.filter((gift) => {
+          const ownerCity = gift.ownerCity?.trim();
+
+          return (
+            gift.ownerUid !== currentUser.uid &&
+            ownerCity &&
+            ownerCity.toLowerCase() === city.toLowerCase()
+          );
+        });
+
+        // FETCH EXCHANGE REQUESTS SENT BY THE LOGGED-IN USER
+        const requestsQuery = query(
+          collection(db, "requests"),
+          where("requesterUid", "==", currentUser.uid)
+        );
+
+        const requestsSnapshot = await getDocs(requestsQuery);
+
+        const requestStatusMap = {};
+
+        requestsSnapshot.docs.forEach((requestDoc) => {
+          const request = requestDoc.data();
+          requestStatusMap[request.giftId] = request.status;
+        });
+
+        // ADD REQUEST STATUS TO EACH GIFT
+        const giftsWithRequestStatus = sameCityGifts.map((gift) => ({
+          ...gift,
+          requestStatus: requestStatusMap[gift.id] || null,
+        }));
+
+        setGifts(giftsWithRequestStatus);
+      } catch (err) {
+        console.error("Error fetching gifts:", err);
+        setError(err.message || "Unable to load gifts. Please try again.");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchGifts();
+  }, []);
+
+  // FILTER GIFTS BY SEARCH, CATEGORY AND EXCHANGE MODE
   const filteredGifts = gifts.filter((gift) => {
     const matchesSearch = gift.giftName
       ?.toLowerCase()
@@ -119,9 +168,19 @@ function ExploreGifts() {
 
   return (
     <div className="explore-page">
+      <button
+        className="requests-back-button"
+        onClick={() => navigate("/home")}
+      >
+        ← Back to Home
+      </button>
+
       <header className="explore-header">
         <h1>Explore Gifts</h1>
-        <p>Discover something special in your community.</p>
+        <p>
+          Discover gifts available in your city.
+          {userCity && ` Showing listings from ${userCity}.`}
+        </p>
       </header>
 
       <div className="explore-controls">
@@ -155,6 +214,14 @@ function ExploreGifts() {
         </select>
       </div>
 
+      {!loading && !error && (
+        <p className="explore-message">
+          Showing {filteredGifts.length} gifts
+          {selectedCategory !== "All" && ` in ${selectedCategory}`}
+          {selectedExchangeMode !== "All" && ` for ${selectedExchangeMode}`}
+        </p>
+      )}
+
       {loading && (
         <p className="explore-message">Loading gifts...</p>
       )}
@@ -165,7 +232,8 @@ function ExploreGifts() {
 
       {!loading && !error && filteredGifts.length === 0 && (
         <p className="explore-message">
-          No gifts found. Try another search or filter.
+          No gifts found in your city.
+          Try another search or filter.
         </p>
       )}
 
@@ -192,6 +260,10 @@ function ExploreGifts() {
 
               <p className="gift-value">
                 Estimated Value: ₹{gift.estimatedValue}
+              </p>
+
+              <p className="gift-exchange-mode">
+                Exchange Mode: {gift.exchangeMode}
               </p>
 
               <div className="gift-status-container">

@@ -1,16 +1,16 @@
 
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import "../styles/AddGift.css";
-import { auth } from "../firebase/firebase";
+import { auth, db } from "../firebase/firebase";
 import { supabase } from "../supabase/supabase";
 
 import {
     doc,
+    getDoc,
     setDoc,
     serverTimestamp,
 } from "firebase/firestore";
-
-import { db } from "../firebase/firebase";
 
 const categories = {
     "Food & Treats": [
@@ -32,6 +32,7 @@ const categories = {
 };
 
 function AddGift() {
+    const navigate = useNavigate();
 
     const [formData, setFormData] = useState({
         giftName: "",
@@ -45,7 +46,9 @@ function AddGift() {
         expiryDate: "",
         preferredExchange: "",
     });
+
     const [isUploading, setIsUploading] = useState(false);
+
     const [uploadedFiles, setUploadedFiles] = useState({
         giftImages: [],
         invoice: null,
@@ -247,9 +250,30 @@ function AddGift() {
         let uploadedInvoicePath = null;
 
         try {
-            // Upload gift photos
+            // FETCH THE LOGGED-IN USER'S CITY
+            const userRef = doc(db, "users", currentUser.uid);
+            const userSnapshot = await getDoc(userRef);
+
+            if (!userSnapshot.exists()) {
+                throw new Error(
+                    "User profile not found. Please complete your profile."
+                );
+            }
+
+            const userCity = userSnapshot.data().city?.trim();
+
+            if (!userCity) {
+                throw new Error(
+                    "Your city is missing from your profile. Please update your address first."
+                );
+            }
+
+            // UPLOAD GIFT PHOTOS
             for (const file of giftImages) {
-                const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+                const safeFileName = file.name.replace(
+                    /[^a-zA-Z0-9._-]/g,
+                    "_"
+                );
 
                 const filePath =
                     `${currentUser.uid}/${listingId}/${Date.now()}-${safeFileName}`;
@@ -268,7 +292,7 @@ function AddGift() {
                 uploadedImagePaths.push(filePath);
             }
 
-            // Upload optional invoice
+            // UPLOAD OPTIONAL INVOICE
             if (invoice) {
                 const safeFileName = invoice.name.replace(
                     /[^a-zA-Z0-9._-]/g,
@@ -292,7 +316,7 @@ function AddGift() {
                 uploadedInvoicePath = invoicePath;
             }
 
-            // Get public URLs for gift photos
+            // GET PUBLIC URLS FOR GIFT PHOTOS
             const imageUrls = uploadedImagePaths.map((path) => {
                 const { data } = supabase.storage
                     .from("gift-images")
@@ -300,10 +324,12 @@ function AddGift() {
 
                 return data.publicUrl;
             });
-            // Save gift listing in Firestore
+
+            // SAVE GIFT LISTING IN FIRESTORE
             await setDoc(doc(db, "gifts", listingId), {
                 listingId: listingId,
                 ownerUid: currentUser.uid,
+                ownerCity: userCity,
 
                 giftName: formData.giftName.trim(),
                 description: formData.description.trim(),
@@ -338,6 +364,7 @@ function AddGift() {
 
             console.log("Listing ID:", listingId);
             console.log("Gift details:", formData);
+            console.log("Gift city:", userCity);
             console.log("Gift image URLs:", imageUrls);
             console.log("Invoice storage path:", uploadedInvoicePath);
 
@@ -346,19 +373,33 @@ function AddGift() {
             );
 
         } catch (error) {
-            console.error("Storage upload error:", error);
+            console.error("Gift upload error:", error);
 
-            // Remove partially uploaded files if something fails
+            // REMOVE PARTIALLY UPLOADED FILES IF SOMETHING FAILS
             if (uploadedImagePaths.length > 0) {
-                await supabase.storage
+                const { error: imageCleanupError } = await supabase.storage
                     .from("gift-images")
                     .remove(uploadedImagePaths);
+
+                if (imageCleanupError) {
+                    console.error(
+                        "Image cleanup error:",
+                        imageCleanupError
+                    );
+                }
             }
 
             if (uploadedInvoicePath) {
-                await supabase.storage
+                const { error: invoiceCleanupError } = await supabase.storage
                     .from("gift-invoices")
                     .remove([uploadedInvoicePath]);
+
+                if (invoiceCleanupError) {
+                    console.error(
+                        "Invoice cleanup error:",
+                        invoiceCleanupError
+                    );
+                }
             }
 
             setErrors({
@@ -591,7 +632,19 @@ function AddGift() {
                     </div>
 
                     {successMessage && (
-                        <p className="success-message">{successMessage}</p>
+                        <div className="gift-success-container">
+                            <p className="success-message">
+                                {successMessage}
+                            </p>
+
+                            <button
+                                type="button"
+                                className="view-my-gifts-button"
+                                onClick={() => navigate("/my-gifts")}
+                            >
+                                View My Gifts →
+                            </button>
+                        </div>
                     )}
 
                     {errors.submit && (

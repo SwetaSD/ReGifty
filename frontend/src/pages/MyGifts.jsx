@@ -97,6 +97,17 @@ function MyGifts() {
       return;
     }
 
+    // PREVENT STATUS CHANGES AFTER EXCHANGE CONFIRMATION
+    if (
+      selectedGift.exchangeConfirmed === true ||
+      Boolean(selectedGift.winningRequestId)
+    ) {
+      alert(
+        "This gift's exchange has already been confirmed. Its status cannot be changed."
+      );
+      return;
+    }
+
     const previousStatus = selectedGift.status;
 
     setGifts((prevGifts) =>
@@ -407,6 +418,10 @@ function MyGifts() {
           {gifts.map((gift) => {
             const currentStatus = gift.status || "Available";
 
+            const exchangeIsFinalized =
+              gift.exchangeConfirmed === true ||
+              Boolean(gift.winningRequestId);
+
             return (
               <div className="my-gift-card" key={gift.id}>
 
@@ -441,10 +456,16 @@ function MyGifts() {
                   <select
                     className={`gift-status-dropdown ${getStatusClass(currentStatus)}`}
                     value={currentStatus}
+                    disabled={exchangeIsFinalized}
                     onChange={(e) =>
                       handleStatusChange(gift.id, e.target.value)
                     }
                     aria-label={`Change status of ${gift.giftName || "gift"}`}
+                    title={
+                      exchangeIsFinalized
+                        ? "This exchange is confirmed; the gift status is locked."
+                        : "Change gift status"
+                    }
                   >
                     <option value="Available">
                       Status: Available
@@ -458,6 +479,12 @@ function MyGifts() {
                       Status: Sold
                     </option>
                   </select>
+
+                  {exchangeIsFinalized && (
+                    <p className="exchange-confirmed-note">
+                      Exchange confirmed. Gift status is locked.
+                    </p>
+                  )}
 
                   {/* ACTION BUTTONS */}
                   <div className="my-gift-actions">

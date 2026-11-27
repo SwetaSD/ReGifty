@@ -1,40 +1,42 @@
-import { useState, useRef } from "react";
+
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import "../styles/Login.css";
 
 import { auth, db } from "../firebase/firebase";
-import { signOut } from "firebase/auth";
+
+import {
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  signOut,
+} from "firebase/auth";
+
 import { doc, getDoc } from "firebase/firestore";
 
 import {
-  validatePhone,
-  validateOTP,
+  validateEmail,
 } from "../utils/validation";
-
-import {
-  createRecaptchaVerifier,
-  sendPhoneOTP,
-  resetRecaptchaVerifier,
-} from "../firebase/phoneAuth";
 
 function Login() {
   const navigate = useNavigate();
-  const [phone, setPhone] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otp, setOtp] = useState("");
+
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const confirmationResultRef = useRef(null);
-  const recaptchaRef = useRef(null);
-
-
-  // Send Firebase OTP
-  const handleSendOTP = async (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
 
-    if (!validatePhone(phone)) {
-      setMessage("Enter a valid 10-digit Indian mobile number.");
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!validateEmail(normalizedEmail)) {
+      setMessage("Please enter a valid email address.");
+      return;
+    }
+
+    if (!password) {
+      setMessage("Please enter your password.");
       return;
     }
 
@@ -42,121 +44,73 @@ function Login() {
     setMessage("");
 
     try {
-      // Clear an older reCAPTCHA instance
-      // Reset the previous shared reCAPTCHA instance
-      resetRecaptchaVerifier();
-      recaptchaRef.current = null;
-
-      const verifier = createRecaptchaVerifier();
-      recaptchaRef.current = verifier;
-      
-
-      const formattedPhone = `+91${phone}`;
-
-      const confirmation = await sendPhoneOTP(
-        formattedPhone,
-        verifier
+      const result = await signInWithEmailAndPassword(
+        auth,
+        normalizedEmail,
+        password
       );
 
-      confirmationResultRef.current = confirmation;
+      const user = result.user;
 
-      setOtp("");
-      setOtpSent(true);
-      setMessage("OTP sent successfully!");
+      // Refresh the user's email verification status.
+      await user.reload();
 
-    } catch (error) {
-      console.error("Firebase Login OTP error:", error);
+      if (!auth.currentUser?.emailVerified) {
+        try {
+          await sendEmailVerification(auth.currentUser);
 
-      setMessage(
-        error.code === "auth/invalid-phone-number"
-          ? "Invalid phone number. Please check your number."
-          : error.code === "auth/too-many-requests"
-            ? "Too many attempts. Please try again later."
-            : error.code === "auth/billing-not-enabled"
-              ? "SMS billing is not enabled. Use a configured Firebase test number."
-              : error.code === "auth/captcha-check-failed"
-                ? "reCAPTCHA verification failed. Please try again."
-                : "Unable to send OTP. Please try again."
-      );
+          setMessage(
+            "Your email is not verified yet. A new verification link has been sent. Please check your inbox."
+          );
+        } catch (verificationError) {
+          console.error(
+            "Verification email resend error:",
+            verificationError
+          );
 
-      resetRecaptchaVerifier();
-      recaptchaRef.current = null;
+          setMessage(
+            "Your email is not verified. Please check your inbox for the verification link or try again later."
+          );
+        }
 
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Verify Firebase OTP
-  const handleVerifyOTP = async (e) => {
-    e.preventDefault();
-
-    if (!validateOTP(otp)) {
-      setMessage("OTP must contain exactly 6 digits.");
-      return;
-    }
-
-    if (!confirmationResultRef.current) {
-      setMessage("Please request a new OTP first.");
-      return;
-    }
-
-    setLoading(true);
-    setMessage("");
-
-    try {
-      const result =
-        await confirmationResultRef.current.confirm(otp);
-
-      console.log("Firebase authenticated user:", result.user.uid);
+        await signOut(auth);
+        return;
+      }
 
       // Check whether the user has a ReGifty profile.
-      const userRef = doc(db, "users", result.user.uid);
+      const userRef = doc(db, "users", user.uid);
       const userDoc = await getDoc(userRef);
 
       if (userDoc.exists()) {
-        setMessage("Authentication successful! Welcome to ReGifty.");
+        setMessage("Login successful! Welcome to ReGifty.");
         navigate("/home");
       } else {
         await signOut(auth);
         setMessage("Account not found. Please sign up first.");
       }
 
-      confirmationResultRef.current = null;
-
-      if (recaptchaRef.current) {
-        recaptchaRef.current.clear();
-        recaptchaRef.current = null;
-      }
-
     } catch (error) {
-      console.error("Firebase OTP verification error:", error);
+      console.error("Firebase Login error:", error);
 
       setMessage(
-        error.code === "auth/invalid-verification-code"
-          ? "Incorrect OTP. Please enter the correct code."
-          : error.code === "auth/code-expired"
-            ? "OTP expired. Please request a new OTP."
-            : "Authentication failed. Please try again."
+        error.code === "auth/invalid-credential" ||
+        error.code === "auth/user-not-found" ||
+        error.code === "auth/wrong-password"
+          ? "Incorrect email or password. Please try again."
+          : error.code === "auth/too-many-requests"
+            ? "Too many attempts. Please try again later."
+            : error.code === "auth/network-request-failed"
+              ? "Network error. Please check your internet connection."
+              : "Unable to login. Please try again."
       );
+
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
 
     } finally {
       setLoading(false);
     }
-  };
-
-  // Change phone number
-  const handleChangePhone = () => {
-    confirmationResultRef.current = null;
-
-    if (recaptchaRef.current) {
-      recaptchaRef.current.clear();
-      recaptchaRef.current = null;
-    }
-
-    setOtpSent(false);
-    setOtp("");
-    setMessage("");
   };
 
   return (
@@ -203,74 +157,35 @@ function Login() {
                 Login to continue your journey
               </p>
 
-              {!otpSent ? (
-                <form onSubmit={handleSendOTP}>
+              <form onSubmit={handleLogin}>
 
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    placeholder="Enter 10 digit Phone Number"
-                    value={phone}
-                    onChange={(e) =>
-                      setPhone(
-                        e.target.value.replace(/\D/g, "").slice(0, 10)
-                      )
-                    }
-                    maxLength={10}
-                    required
-                  />
+                <input
+                  type="email"
+                  placeholder="Enter your email address"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  required
+                />
 
-                  <button
-                    type="submit"
-                    className="auth-button"
-                    disabled={loading}
-                  >
-                    {loading ? "Sending OTP..." : "Continue with OTP"}
-                  </button>
+                <input
+                  type="password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                  required
+                />
 
-                </form>
-              ) : (
-                <form onSubmit={handleVerifyOTP}>
+                <button
+                  type="submit"
+                  className="auth-button"
+                  disabled={loading}
+                >
+                  {loading ? "Logging in..." : "Login"}
+                </button>
 
-                  <p className="otp-instruction">
-                    Enter the 6-digit OTP sent to +91 {phone}
-                  </p>
-
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="Enter OTP"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(e) =>
-                      setOtp(
-                        e.target.value.replace(/\D/g, "").slice(0, 6)
-                      )
-                    }
-                    required
-                  />
-
-                  <button
-                    type="submit"
-                    className="auth-button"
-                    disabled={loading}
-                  >
-                    {loading ? "Verifying..." : "Verify OTP"}
-                  </button>
-
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={handleChangePhone}
-                    disabled={loading}
-                  >
-                    Change phone number
-                  </button>
-
-                </form>
-              )}
-
-              <div id="recaptcha-container"></div>
+              </form>
 
               {message && (
                 <p className="auth-message">{message}</p>
