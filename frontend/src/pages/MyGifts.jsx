@@ -97,7 +97,6 @@ function MyGifts() {
       return;
     }
 
-    // PREVENT STATUS CHANGES AFTER EXCHANGE CONFIRMATION
     if (
       selectedGift.exchangeConfirmed === true ||
       Boolean(selectedGift.winningRequestId)
@@ -141,6 +140,21 @@ function MyGifts() {
   // DELETE GIFT, CLOSE RELATED REQUESTS AND CHATS,
   // AND CLEAN UP SUPABASE FILES
   const handleDelete = async (giftId) => {
+    const selectedGift = gifts.find(
+      (gift) => gift.id === giftId
+    );
+
+    // PREVENT DELETION AFTER EXCHANGE CONFIRMATION
+    if (
+      selectedGift?.exchangeConfirmed === true ||
+      Boolean(selectedGift?.winningRequestId)
+    ) {
+      alert(
+        "This gift cannot be deleted because the exchange has been confirmed and an admin ticket has been raised."
+      );
+      return;
+    }
+
     const confirmed = window.confirm(
       "Are you sure you want to delete this gift listing? This action cannot be undone."
     );
@@ -157,10 +171,6 @@ function MyGifts() {
     try {
       setDeletingId(giftId);
       setError("");
-
-      const selectedGift = gifts.find(
-        (gift) => gift.id === giftId
-      );
 
       if (
         !selectedGift ||
@@ -225,7 +235,6 @@ function MyGifts() {
       relatedRequests.forEach((requestDoc) => {
         const requestData = requestDoc.data();
 
-        // Do not update an already closed request
         if (requestData.listingDeleted === true) {
           return;
         }
@@ -242,7 +251,6 @@ function MyGifts() {
       relatedChats.forEach((chatDoc) => {
         const chatData = chatDoc.data();
 
-        // Do not update an already closed chat
         if (chatData.isClosed === true) {
           return;
         }
@@ -260,14 +268,13 @@ function MyGifts() {
 
       operationCount++;
 
-      // Firestore allows a maximum of 500 writes per batch
       if (operationCount > 500) {
         throw new Error(
           "Too many related requests or chats to delete in one operation. Please contact support."
         );
       }
 
-      // 4. COMMIT ALL FIRESTORE CHANGES TOGETHER
+      // 4. COMMIT ALL FIRESTORE CHANGES
       await batch.commit();
 
       console.log("Related requests closed:", relatedRequests.length);
@@ -502,10 +509,33 @@ function MyGifts() {
                     <button
                       type="button"
                       className="delete-gift-btn"
-                      disabled={deletingId === gift.id}
+                      disabled={
+                        deletingId === gift.id ||
+                        exchangeIsFinalized
+                      }
+                      title={
+                        exchangeIsFinalized
+                          ? "Deletion disabled because this exchange is confirmed."
+                          : "Delete this gift listing"
+                      }
+                      style={
+                        exchangeIsFinalized
+                          ? {
+                              opacity: 0.4,
+                              cursor: "not-allowed",
+                              backgroundColor: "#555",
+                              borderColor: "#555",
+                              color: "#ccc",
+                            }
+                          : {}
+                      }
                       onClick={() => handleDelete(gift.id)}
                     >
-                      {deletingId === gift.id ? "Deleting..." : "Delete"}
+                      {deletingId === gift.id
+                        ? "Deleting..."
+                        : exchangeIsFinalized
+                          ? "Delete Disabled"
+                          : "Delete"}
                     </button>
 
                   </div>
