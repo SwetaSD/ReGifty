@@ -53,6 +53,51 @@ function ChatWindow() {
   const closureChecksComplete =
     giftCheckComplete && requestCheckComplete;
 
+  // CREATE ADMIN TICKET IF IT DOES NOT ALREADY EXIST
+  const ensureAdminTicket = async (request, chatData) => {
+    if (
+      !request ||
+      request.status !== "Confirmed" ||
+      !chatData?.giftId
+    ) {
+      return;
+    }
+
+    const currentUser = auth.currentUser;
+
+    if (!currentUser) return;
+
+    if (
+      currentUser.uid !== request.requesterUid &&
+      currentUser.uid !== request.ownerUid
+    ) {
+      return;
+    }
+
+    const requestId = request.id;
+    const ticketRef = doc(db, "adminTickets", requestId);
+
+    await runTransaction(db, async (transaction) => {
+      // READ FIRST
+      const ticketSnapshot = await transaction.get(ticketRef);
+
+      // DO NOT CREATE DUPLICATES
+      if (ticketSnapshot.exists()) {
+        return;
+      }
+
+      // CREATE TICKET ONLY AFTER EXCHANGE CONFIRMATION
+      transaction.set(ticketRef, {
+        requestId,
+        giftId: request.giftId,
+        chatId: requestId,
+        requesterUid: request.requesterUid,
+        ownerUid: request.ownerUid,
+        createdAt: serverTimestamp(),
+      });
+    });
+  };
+
   // 1. LOAD AND VERIFY CHAT
   useEffect(() => {
     const currentUser = auth.currentUser;
@@ -166,19 +211,37 @@ function ChatWindow() {
     setRequestCheckComplete(false);
 
     const requestId = chat.requestId || chatId;
-
     const requestRef = doc(db, "requests", requestId);
 
     const unsubscribeRequest = onSnapshot(
       requestRef,
       (snapshot) => {
         if (snapshot.exists()) {
-          setRequestData({
+          const updatedRequest = {
             id: snapshot.id,
             ...snapshot.data(),
-          });
+          };
 
+          setRequestData(updatedRequest);
           setConfirmationError("");
+
+          // AUTOMATICALLY RETRY TICKET CREATION
+          // WHEN A CONFIRMED CHAT IS OPENED OR UPDATED.
+          if (updatedRequest.status === "Confirmed") {
+            ensureAdminTicket(updatedRequest, chat).catch(
+              (err) => {
+                console.error(
+                  "Unable to create admin ticket:",
+                  err.code,
+                  err.message
+                );
+
+                setConfirmationError(
+                  "Your exchange is confirmed, but the admin ticket could not be created yet. Please reopen this chat to retry."
+                );
+              }
+            );
+          }
         } else {
           setRequestData(null);
           setConfirmationError(
@@ -326,6 +389,9 @@ function ChatWindow() {
       return;
     }
 
+    let exchangeFinalized = false;
+    let ticketCreationFailed = false;
+
     try {
       setConfirming(true);
       setConfirmationError("");
@@ -335,7 +401,7 @@ function ChatWindow() {
       const giftRef = doc(db, "gifts", chat.giftId);
 
       // ATOMIC SINGLE-WINNER TRANSACTION
-      const exchangeFinalized = await runTransaction(
+      exchangeFinalized = await runTransaction(
         db,
         async (transaction) => {
           const requestSnapshot = await transaction.get(requestRef);
@@ -413,11 +479,13 @@ function ChatWindow() {
             return false;
           }
 
+          // BOTH PEOPLE HAVE CONFIRMED
           transaction.update(requestRef, {
             ...changes,
             status: "Confirmed",
           });
 
+          // FINALIZE THE GIFT
           transaction.update(giftRef, {
             status: "Not Available",
             exchangeConfirmed: true,
@@ -425,11 +493,33 @@ function ChatWindow() {
             updatedAt: serverTimestamp(),
           });
 
+          // ADMIN TICKET IS CREATED SEPARATELY AFTER THIS TRANSACTION.
+
           return true;
         }
       );
 
+      //  CREATE ADMIN TICKET AFTER SUCCESSFUL FINALIZATION
       if (exchangeFinalized) {
+        try {
+          await ensureAdminTicket(
+            {
+              ...requestData,
+              id: requestId,
+              status: "Confirmed",
+            },
+            chat
+          );
+        } catch (ticketError) {
+          ticketCreationFailed = true;
+
+          console.error(
+            "Exchange finalized, but admin ticket creation failed:",
+            ticketError.code,
+            ticketError.message
+          );
+        }
+
         // FIND ALL OTHER REQUESTS FOR THIS GIFT
         const relatedRequestsQuery = query(
           collection(db, "requests"),
@@ -482,7 +572,6 @@ function ChatWindow() {
               closureReason:
                 "Another exchange was confirmed for this gift.",
 
-              // NOTIFY BOTH PEOPLE ABOUT THE CLOSED EXCHANGE
               buyerNotificationRead: false,
               sellerNotificationRead: false,
 
@@ -517,14 +606,26 @@ function ChatWindow() {
             });
           })
         );
+
+        if (ticketCreationFailed) {
+          setConfirmationError(
+            "Exchange confirmed successfully, but the admin ticket could not be created yet. Reopen this chat to retry."
+          );
+        }
       }
     } catch (err) {
       console.error("Error confirming exchange:", err);
 
-      setConfirmationError(
-        err.message ||
-          "Unable to confirm the exchange. Please try again."
-      );
+      if (exchangeFinalized) {
+        setConfirmationError(
+          "Your exchange has been confirmed, but a follow-up operation failed. Please check the console for details."
+        );
+      } else {
+        setConfirmationError(
+          err.message ||
+            "Unable to confirm the exchange. Please try again."
+        );
+      }
     } finally {
       setConfirming(false);
     }

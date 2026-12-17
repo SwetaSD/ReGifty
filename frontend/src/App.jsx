@@ -1,7 +1,7 @@
 
 import { useState, useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
-import { onAuthStateChanged } from "firebase/auth";
+import { onAuthStateChanged, signOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 
 import AddGift from "./pages/AddGift";
@@ -21,9 +21,16 @@ import EditGift from "./pages/EditGift";
 import Chats from "./pages/Chats";
 import ChatWindow from "./pages/ChatWindow";
 
+import AdminConsole from "./pages/AdminConsole";
+import AdminTicketDetails from "./pages/AdminTicketDetails";
+
 import ProtectedRoute from "./components/ProtectedRoute";
 
-// CHECK WHETHER THE USER HAS COMPLETED THEIR LOCATION
+const ADMIN_EMAILS = [
+  "swetasumandas2@gmail.com",
+  "chakrabortyshayon2003@gmail.com",
+];
+
 function LocationGate({ children, locationLoading, hasLocation }) {
   if (locationLoading) {
     return <div>Checking your profile...</div>;
@@ -38,6 +45,8 @@ function LocationGate({ children, locationLoading, hasLocation }) {
 
 function App() {
   const [user, setUser] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [locationLoading, setLocationLoading] = useState(true);
   const [hasLocation, setHasLocation] = useState(false);
@@ -50,6 +59,7 @@ function App() {
 
       if (!currentUser) {
         setUser(null);
+        setIsAdmin(false);
         setHasLocation(false);
         setLocationLoading(false);
         setLoading(false);
@@ -60,27 +70,32 @@ function App() {
       setLocationLoading(true);
 
       try {
-        // Refresh Firebase user information.
         await currentUser.reload();
 
         if (!active) return;
 
         const verifiedUser = auth.currentUser;
 
-        // Block unverified users without signing them out here.
-        // Signup.jsx will sign them out after saving their profile
-        // and sending the verification email.
         if (!verifiedUser || !verifiedUser.emailVerified) {
           setUser(null);
+          setIsAdmin(false);
           setHasLocation(false);
           setLocationLoading(false);
           setLoading(false);
           return;
         }
 
-        setUser(verifiedUser);
+        const loggedInEmail = verifiedUser.email?.trim().toLowerCase();
+        const adminStatus = ADMIN_EMAILS.includes(loggedInEmail);
 
-        // Check whether the user has a ReGifty profile.
+        setUser(verifiedUser);
+        setIsAdmin(adminStatus);
+
+        if (adminStatus) {
+          setHasLocation(true);
+          return;
+        }
+
         const userRef = doc(db, "users", verifiedUser.uid);
         const userDoc = await getDoc(userRef);
 
@@ -102,13 +117,13 @@ function App() {
 
         if (active) {
           setUser(null);
+          setIsAdmin(false);
           setHasLocation(false);
         }
 
-        // Fail closed if verification or profile checking fails.
         if (auth.currentUser) {
           try {
-            await auth.signOut();
+            await signOut(auth);
           } catch (signOutError) {
             console.error("Sign out error:", signOutError);
           }
@@ -135,6 +150,34 @@ function App() {
       <Route path="/signup" element={<Signup />} />
 
       <Route path="/login" element={<Login />} />
+
+      {/* ADMIN DASHBOARD */}
+      <Route
+        path="/admin-console"
+        element={
+          <ProtectedRoute user={user} loading={loading}>
+            {isAdmin ? (
+              <AdminConsole />
+            ) : (
+              <Navigate to="/home" replace />
+            )}
+          </ProtectedRoute>
+        }
+      />
+
+      {/* ADMIN TICKET DETAILS */}
+      <Route
+        path="/admin-console/ticket/:ticketId"
+        element={
+          <ProtectedRoute user={user} loading={loading}>
+            {isAdmin ? (
+              <AdminTicketDetails />
+            ) : (
+              <Navigate to="/home" replace />
+            )}
+          </ProtectedRoute>
+        }
+      />
 
       <Route
         path="/home"

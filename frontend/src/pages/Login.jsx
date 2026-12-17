@@ -13,9 +13,13 @@ import {
 
 import { doc, getDoc } from "firebase/firestore";
 
-import {
-  validateEmail,
-} from "../utils/validation";
+import { validateEmail } from "../utils/validation";
+
+// AUTHORIZED REGIFTY ADMIN EMAILS
+const ADMIN_EMAILS = [
+  "swetasumandas2@gmail.com",
+  "chakrabortyshayon2003@gmail.com",
+];
 
 function Login() {
   const navigate = useNavigate();
@@ -52,12 +56,14 @@ function Login() {
 
       const user = result.user;
 
-      // Refresh the user's email verification status.
+      // Refresh Firebase verification information.
       await user.reload();
 
-      if (!auth.currentUser?.emailVerified) {
+      const verifiedUser = auth.currentUser;
+
+      if (!verifiedUser || !verifiedUser.emailVerified) {
         try {
-          await sendEmailVerification(auth.currentUser);
+          await sendEmailVerification(verifiedUser);
 
           setMessage(
             "Your email is not verified yet. A new verification link has been sent. Please check your inbox."
@@ -78,16 +84,27 @@ function Login() {
       }
 
       // Check whether the user has a ReGifty profile.
-      const userRef = doc(db, "users", user.uid);
+      const userRef = doc(db, "users", verifiedUser.uid);
       const userDoc = await getDoc(userRef);
 
-      if (userDoc.exists()) {
-        setMessage("Login successful! Welcome to ReGifty.");
-        navigate("/home");
-      } else {
+      if (!userDoc.exists()) {
         await signOut(auth);
         setMessage("Account not found. Please sign up first.");
+        return;
       }
+
+      // Determine whether this account belongs to an admin.
+      const loggedInEmail = verifiedUser.email
+        ?.trim()
+        .toLowerCase();
+
+      const isAdmin = ADMIN_EMAILS.includes(loggedInEmail);
+
+      setMessage("Login successful! Welcome to ReGifty.");
+
+      // Admins go to Admin Console.
+      // Regular users continue to Home.
+      navigate(isAdmin ? "/admin-console" : "/home");
 
     } catch (error) {
       console.error("Firebase Login error:", error);
